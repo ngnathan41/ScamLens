@@ -5,6 +5,9 @@ export interface Warning {
   title: string;
   explanation: string;
   matchedText: string;
+  // UTF-16 offsets into the original message; end is exclusive.
+  start: number;
+  end: number;
 }
 
 const urgencyPatterns = [
@@ -35,17 +38,14 @@ const paymentPatterns = [
 
 const shortenerHosts = new Set(['bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly']);
 
-function firstMatch(message: string, patterns: RegExp[]): string | null {
+function firstMatch(message: string, patterns: RegExp[]): Pick<Warning, 'matchedText' | 'start' | 'end'> | null {
   for (const pattern of patterns) {
     const match = message.match(pattern);
-    if (match?.[0]) return match[0];
+    if (match?.[0] && match.index !== undefined) {
+      return { matchedText: match[0], start: match.index, end: match.index + match[0].length };
+    }
   }
   return null;
-}
-
-function findUrls(message: string): string[] {
-  const matches = message.match(/https?:\/\/[^\s]+|www\.[^\s]+/gi);
-  return matches ?? [];
 }
 
 export function analyzeMessage(message: string): Warning[] {
@@ -58,7 +58,7 @@ export function analyzeMessage(message: string): Warning[] {
       title: 'Pressure to act quickly',
       explanation:
         'Scam messages often create urgency so you act before checking whether the request is real.',
-      matchedText: urgency,
+      ...urgency,
     });
   }
 
@@ -69,7 +69,7 @@ export function analyzeMessage(message: string): Warning[] {
       title: 'Request for sensitive information',
       explanation:
         'Be careful when a message asks for passwords, codes, or identity information. Contact the organization another way before sharing anything.',
-      matchedText: credentials,
+      ...credentials,
     });
   }
 
@@ -80,12 +80,14 @@ export function analyzeMessage(message: string): Warning[] {
       title: 'Unusual payment request',
       explanation:
         'Unexpected requests for money, gift cards, wire transfers, or cryptocurrency are common scam warning signs.',
-      matchedText: payment,
+      ...payment,
     });
   }
 
-  for (const rawUrl of findUrls(message)) {
-    const normalized = rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`;
+  for (const match of message.matchAll(/https?:\/\/[^\s]+|www\.[^\s]+/gi)) {
+    // shortcut: terminal punctuation is treated as prose; use a fuller parser if real URLs require it.
+    const rawUrl = match[0].replace(/[.,!?;:)\]}'"]+$/, '');
+    const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     try {
       const hostname = new URL(normalized).hostname.replace(/^www\./, '').toLowerCase();
       if (shortenerHosts.has(hostname)) {
@@ -95,6 +97,8 @@ export function analyzeMessage(message: string): Warning[] {
           explanation:
             'Shortened links can hide the real destination. Avoid opening the link when you are not sure who sent it.',
           matchedText: rawUrl,
+          start: match.index!,
+          end: match.index! + rawUrl.length,
         });
       }
     } catch {
