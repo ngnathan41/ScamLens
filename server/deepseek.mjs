@@ -93,14 +93,24 @@ export function normalizeAnalysis(value, message) {
     let start = -warning.quote.length;
     for (let occurrence = 0; occurrence <= warning.occurrence; occurrence++) {
       start = message.indexOf(warning.quote, start + warning.quote.length);
-      if (start < 0) throw new Error('Invalid evidence.');
+      if (start < 0) break;
     }
-    const key = `${warning.category}:${start}:${warning.quote.length}`;
+    let matchedText = warning.quote;
+    if (start < 0) {
+      // Recover whitespace-only model edits only when the original span is unambiguous.
+      const pattern = warning.quote.split(/(\s+)/).map((part) => /^\s+$/.test(part)
+        ? '\\s+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('');
+      const matches = [...message.matchAll(new RegExp(pattern, 'g'))];
+      if (warning.occurrence !== 0 || matches.length !== 1 || matches[0][0].length > 500) throw new Error('Invalid evidence.');
+      start = matches[0].index;
+      matchedText = matches[0][0];
+    }
+    const key = `${warning.category}:${start}:${matchedText.length}`;
     if (seen.has(key)) throw new Error('Duplicate evidence.');
     seen.add(key);
     return {
       type: warning.category, title: titles[warning.category], explanation: warning.explanation,
-      matchedText: warning.quote, start, end: start + warning.quote.length,
+      matchedText, start, end: start + matchedText.length,
     };
   });
   return { warnings, nextStep: nextSteps[value.nextAction] };
@@ -128,28 +138,39 @@ async function readProviderBody(response) {
 }
 
 export async function analyzeWithDeepSeek(message, { apiKey, providerFetch = fetch, signal }) {
-  const response = await providerFetch('https://api.deepseek.com/responses', {
-    method: 'POST', redirect: 'error', signal,
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'deepseek-flash', instructions, input: [{ role: 'user', content: message }],
-      reasoning: { effort: 'none' }, max_output_tokens: 1200,
-      text: { format: { type: 'json_schema', name: 'scamlens_analysis', schema } },
-    }),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error('Provider request failed.');
+  let httpStatus = null;
+  let providerResponse = null;
+  try {
+    const response = await providerFetch('https://api.deepseek.com/responses', {
+      method: 'POST', redirect: 'error', signal,
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'deepseek-flash', instructions, input: [{ role: 'user', content: message }],
+        reasoning: { effort: 'none' }, max_output_tokens: 1200,
+        text: { format: { type: 'json_schema', name: 'scamlens_analysis', schema } },
+      }),
+    });
+    httpStatus = response.status;
+    if (!response.ok) {
+      providerResponse = await readProviderBody(response).catch(() => null);
+      throw new Error('Provider request failed.');
+    }
+    const envelope = await readProviderBody(response);
+    providerResponse = envelope;
+    if (envelope.status !== 'completed' || envelope.error || envelope.incomplete_details || !Array.isArray(envelope.output)) {
+      throw new Error('Incomplete analysis.');
+    }
+    const messages = envelope.output.filter((item) => item?.type === 'message');
+    if (messages.length !== 1 || !Array.isArray(messages[0].content) || messages[0].content.length !== 1
+        || messages[0].content[0]?.type !== 'output_text' || typeof messages[0].content[0]?.text !== 'string') {
+      throw new Error('Invalid provider output.');
+    }
+    if (envelope.output.some((item) => !['message', 'reasoning'].includes(item?.type))) throw new Error('Unsupported provider output.');
+    return normalizeAnalysis(JSON.parse(messages[0].content[0].text), message);
+  } catch (error) {
+    // Requested local diagnostics include submitted text; never log authorization headers.
+    const diagnostic = JSON.stringify({ httpStatus, message, response: providerResponse, error: error instanceof Error ? error.message : 'Analysis failed.' });
+    console.error('[ScamLens DeepSeek failure]', apiKey ? diagnostic.replaceAll(apiKey, '[REDACTED_API_KEY]') : diagnostic);
+    throw error;
   }
-  const envelope = await readProviderBody(response);
-  if (envelope.status !== 'completed' || envelope.error || envelope.incomplete_details || !Array.isArray(envelope.output)) {
-    throw new Error('Incomplete analysis.');
-  }
-  const messages = envelope.output.filter((item) => item?.type === 'message');
-  if (messages.length !== 1 || !Array.isArray(messages[0].content) || messages[0].content.length !== 1
-      || messages[0].content[0]?.type !== 'output_text' || typeof messages[0].content[0]?.text !== 'string') {
-    throw new Error('Invalid provider output.');
-  }
-  if (envelope.output.some((item) => !['message', 'reasoning'].includes(item?.type))) throw new Error('Unsupported provider output.');
-  return normalizeAnalysis(JSON.parse(messages[0].content[0].text), message);
 }

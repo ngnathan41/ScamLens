@@ -111,3 +111,41 @@ it('constrains check, threat and permission interpretation in the provider contr
   expect(body.instructions).toContain('verification/CAPTCHA, update or recruitment');
   expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toContain('extortion');
 });
+
+it('logs failed provider status, submitted text and returned JSON without the API key', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await expect(call(async () => Response.json({ error: { code: 'insufficient_balance', message: 'fake-unit-key' } }, { status: 402 }))).rejects.toThrow('Provider request failed');
+    const diagnostic = JSON.parse(log.mock.calls[0][1]);
+    expect(diagnostic).toMatchObject({ httpStatus: 402, message: 'Send password', response: { error: { code: 'insufficient_balance', message: '[REDACTED_API_KEY]' } } });
+    expect(log.mock.calls.flat().join(' ')).not.toContain('fake-unit-key');
+  } finally { log.mockRestore(); }
+});
+
+it('logs HTTP-success validation failures with the returned model response', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await expect(call(async () => Response.json(envelope(sample('missing quote'))))).rejects.toThrow('Invalid evidence');
+    expect(JSON.parse(log.mock.calls[0][1])).toMatchObject({ httpStatus: 200, error: 'Invalid evidence.', response: { status: 'completed' } });
+  } finally { log.mockRestore(); }
+});
+
+it('recovers whitespace-only OCR quote edits while keeping original offsets', () => {
+  const message = '🔎 Let me know if\nyou can do this asap.';
+  const result = normalizeAnalysis(sample('Let me know if you can do this asap.'), message);
+  expect(result.warnings[0]).toMatchObject({ start: 3, end: message.length, matchedText: message.slice(3) });
+});
+
+it('escapes literal regex punctuation in whitespace recovery', () => {
+  const message = 'Send (the\ncode) [now].';
+  expect(normalizeAnalysis(sample('Send (the code) [now].'), message).warnings[0].matchedText).toBe(message);
+});
+
+it.each([
+  ['send code', 'Send\ncode'],
+  ['Send code!', 'Send\ncode.'],
+  ['Send code', 'Send\nother code'],
+  ['Send code', 'Send\ncode and Send\tcode'],
+])('rejects non-whitespace edits or ambiguous evidence', (quote, message) => {
+  expect(() => normalizeAnalysis(sample(quote), message)).toThrow('Invalid evidence');
+});
