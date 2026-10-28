@@ -108,3 +108,14 @@ describe('saferNextStep', () => {
     expect(saferNextStep(analyzeMessage(message))).toContain(advice);
   });
 });
+
+it('detects a recovery phrase request with exact evidence', () => {
+  const message = '🔎 Send your recovery phrase to support.';
+  const warning = analyzeMessage(message).find((item) => item.type === 'credentials')!;
+  expect(message.slice(warning.start, warning.end)).toBe('Send your recovery phrase');
+  expect(saferNextStep([warning])).toContain('recovery phrases');
+});
+
+it.each(['Never pay anyone who threatens to expose photos.', 'Pay me or I will expose your photos.'])('leaves contextual extortion classification to cloud analysis: %s', (message) => {
+  expect(analyzeMessage(message).some((item) => item.type === 'extortion')).toBe(false);
+});

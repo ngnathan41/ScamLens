@@ -12,7 +12,7 @@ describe('DeepSeek result boundary', () => {
   it('derives exact UTF-16 offsets for a repeated quote after emoji', () => {
     const message = '🔎 password then password';
     const result = normalizeAnalysis(sample('password', 1), message);
-    expect(result.warnings[0]).toMatchObject({ start: message.lastIndexOf('password'), end: message.length, matchedText: 'password', title: 'Sensitive information request' });
+    expect(result.warnings[0]).toMatchObject({ start: message.lastIndexOf('password'), end: message.length, matchedText: 'password', title: 'Sensitive information or account control' });
     expect(result.nextStep).toContain('Do not share passwords');
   });
   it('allows zero warnings but returns reviewed advice', () => {
@@ -90,4 +90,24 @@ describe('expanded cloud guidance', () => {
     expect(body.instructions).toContain('Do not assume the recipient has already paid');
     expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toEqual(expect.arrayContaining(['remote_access', 'upfront_fee', 'fake_check', 'investment']));
   });
+});
+
+it.each([
+  ['extortion_support', 'Do not pay'], ['review_account_permissions', 'active sessions'],
+  ['review_wallet_permissions', 'may not revoke'], ['confirm_payee_change', 'same email thread'],
+  ['confirm_payment_receipt', 'official refund'], ['decline_forwarding', 'parcels'],
+  ['verify_purchase', 'purchase authorization'], ['decline_collection', 'courier'],
+])('maps %s to reviewed action text', (nextAction, text) => {
+  expect(normalizeAnalysis({ warnings: [], nextAction }, 'Hello').nextStep).toContain(text);
+});
+
+it('constrains check, threat and permission interpretation in the provider contract', async () => {
+  const providerFetch = vi.fn(async () => Response.json(envelope(sample())));
+  await call(providerFetch);
+  const body = JSON.parse(providerFetch.mock.calls[0][1].body);
+  expect(body.instructions).toContain('explicitly requires a check');
+  expect(body.instructions).toContain('Do not assert that a threat is fake');
+  expect(body.instructions).toContain('Relationship warmth');
+  expect(body.instructions).toContain('verification/CAPTCHA, update or recruitment');
+  expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toContain('extortion');
 });

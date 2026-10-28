@@ -5,7 +5,7 @@ export interface CloudAnalysis {
   nextStep: string;
 }
 
-const types = new Set(['urgency', 'credentials', 'payment', 'link', 'impersonation', 'secrecy', 'remote_access', 'upfront_fee', 'fake_check', 'investment']);
+const types = new Set(['urgency', 'credentials', 'payment', 'link', 'impersonation', 'secrecy', 'remote_access', 'upfront_fee', 'fake_check', 'investment', 'extortion']);
 const unavailable = 'Cloud analysis was unavailable. Limited local checks were used instead.';
 
 function validateResult(data: unknown, message: string): CloudAnalysis {

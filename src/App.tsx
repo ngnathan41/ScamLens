@@ -260,7 +260,6 @@ function App() {
             rows={8}
             placeholder="Paste a suspicious message here..."
           />
-          <p id="privacy-note" className="supporting-text">Local checks and screenshot reading happen in your browser. No account is needed.</p>
           <div className="cloud-option">
             <label htmlFor="cloud-analysis">
               <input id="cloud-analysis" type="checkbox" checked={cloudEnabled} disabled={pending} aria-describedby="cloud-privacy" onChange={(event) => {
@@ -270,7 +269,7 @@ function App() {
               }} />
               Use DeepSeek cloud analysis
             </label>
-            <p id="cloud-privacy" className="supporting-text">When selected, Check message sends the editable message text to DeepSeek, an external AI provider. The screenshot image stays in your browser. AI can make mistakes. Cancel cannot recall text already sent or guarantee avoided charges.</p>
+            <p id="cloud-privacy" className="supporting-text">When selected, Check message sends the editable message text to DeepSeek, an external AI provider. The screenshot image stays in your browser. AI can make mistakes.</p>
           </div>
           {checking && <div className="cloud-progress">
             <p>Analyzing with DeepSeek…</p>
@@ -326,7 +325,8 @@ function App() {
               <summary>Already paid, shared information, or gave access?</summary>
               <ul>
                 <li><strong>Sent money?</strong> Contact your bank, payment service, or gift-card issuer immediately through a trusted channel. Ask whether they can stop or reverse the payment. Recovery is not guaranteed; do not pay anyone promising to get it back.</li>
-                <li><strong>Shared a password or code?</strong> Open the service’s known website or app, change the password (and any reused passwords), review account activity, and contact its official support if you cannot sign in. Turn on multifactor authentication.</li>
+                <li><strong>Shared a password or code?</strong> Open the service’s known website or app, change the password (and any reused passwords), review account activity, and contact its official support if you cannot sign in. Turn on multifactor authentication. If you approved a login or app access, use official account settings or trusted IT support to review active sessions and connected apps.</li>
+                <li><strong>Granted wallet access?</strong> Follow your wallet provider’s official guidance to review spending approvals. Disconnecting a website may not revoke them. Never give recovery phrases to a supposed recovery service.</li>
                 <li><strong>Shared identity information?</strong> In the U.S., visit <a href="https://www.identitytheft.gov/">IdentityTheft.gov</a> for a recovery plan. Elsewhere, contact your local identity-theft or consumer-protection service.</li>
                 <li><strong>Gave device access?</strong> End the remote session. Update your security software and run a scan; ask a trusted technician for help. Use another trusted device to secure exposed accounts.</li>
               </ul>

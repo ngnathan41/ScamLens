@@ -1,4 +1,4 @@
-export type WarningType = 'urgency' | 'credentials' | 'payment' | 'link' | 'impersonation' | 'secrecy' | 'remote_access' | 'upfront_fee' | 'fake_check' | 'investment';
+export type WarningType = 'urgency' | 'credentials' | 'payment' | 'link' | 'impersonation' | 'secrecy' | 'remote_access' | 'upfront_fee' | 'fake_check' | 'investment' | 'extortion';
 
 export interface Warning {
   type: WarningType;
@@ -25,6 +25,7 @@ const credentialPatterns = [
   /ssn/i,
   /confirm your identity/i,
   /login information/i,
+  /(?:share|send|reveal) (?:your |the )?(?:seed|recovery) phrase/i,
 ];
 
 const paymentPatterns = [
@@ -124,9 +125,10 @@ export function analyzeMessage(message: string): Warning[] {
 
 export function saferNextStep(warnings: Warning[]): string {
   const has = (type: WarningType) => warnings.some((warning) => warning.type === type);
+  if (has('extortion')) return 'Do not pay or send more intimate material in response to threats. Preserve messages and account details, not intimate images, and seek trusted support and platform or law-enforcement reporting. If you are in immediate physical danger, contact local emergency services. Payment cannot guarantee deletion or silence.';
   if (has('remote_access')) return 'Do not install software, run commands, or grant device access at this sender’s request. If you need technical help, contact support through an app, website, or number you already trust.';
   if (has('fake_check')) return 'Do not forward, spend, or return money from the check. Contact your bank using its official app or the number on your card and explain the request. An available balance does not establish that the check is genuine.';
-  if (has('credentials')) return 'Do not reply with passwords or verification codes, approve an unexpected login, or enter identity details through a message link. Open the service’s trusted app or known website yourself to check your account.';
+  if (has('credentials')) return 'Do not reply with passwords or verification codes, approve an unexpected login, or share recovery phrases. Do not enter identity details through a message link. Open the service’s trusted app or known website yourself to check your account.';
   if (has('upfront_fee')) return 'Pause the payment. Verify the job, prize, or recovery offer through contact information you find independently. Do not pay to unlock earnings or send another fee to recover money.';
   if (has('investment')) return 'Do not invest or pay a withdrawal fee based on this message. Check the firm and the person independently through your financial regulator; do not rely on the sender’s links, testimonials, or account screenshots.';
   if (has('payment')) return 'Pause before paying or sending gift-card numbers. Confirm the purpose and recipient through a number you already have or the organization’s official app. Do not move money to a “safe account” at a caller’s direction.';

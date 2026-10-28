@@ -171,3 +171,19 @@ it('shows tailored local advice and optional recovery help without a cloud reque
   expect(details.querySelector('a')?.href).toBe('https://www.identitytheft.gov/');
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+it('renders normalized server extortion evidence through the cloud client without fallback', async () => {
+  // @ts-expect-error The native Node server module is JavaScript without TS declarations.
+  const { normalizeAnalysis } = await import('../server/deepseek.mjs');
+  const message = 'Pay me or I will expose your photos.';
+  const normalized = normalizeAnalysis({ warnings: [{ category: 'extortion', quote: message, occurrence: 0, explanation: 'The sender uses a threat of exposure to demand payment.' }], nextAction: 'extortion_support' }, message);
+  fetchMock.mockResolvedValue(new Response(JSON.stringify(normalized)));
+  await enter(message);
+  await click(checkbox());
+  await check();
+  expect(text()).toContain('Analysis source: DeepSeek cloud AI.');
+  expect(container.querySelector('mark')?.textContent).toBe(message);
+  expect(text()).toContain('Threats used to demand action');
+  expect(container.querySelector('.next-step > p')?.textContent).toContain('not intimate images');
+  expect(text()).not.toContain('Limited local checks were used');
+});
