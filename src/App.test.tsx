@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App';
+import { extractScreenshot } from './lib/ocr';
+
+vi.mock('./lib/ocr', () => ({ extractScreenshot: vi.fn() }));
+
+let container: HTMLDivElement;
+let root: Root;
+let fetchMock: ReturnType<typeof vi.fn>;
+const nextStep = 'Contact the organization using a method you already trust.';
+const cloudResult = { warnings: [], nextStep };
+
+function text() { return container.textContent!; }
+function messageInput() { return container.querySelector('textarea')!; }
+function checkbox() { return container.querySelector<HTMLInputElement>('#cloud-analysis')!; }
+function button(label: string) {
+  const found = [...container.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
+  if (!found) throw new Error(`Missing button: ${label}`);
+  return found;
+}
+async function enter(value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(messageInput(), value);
+    messageInput().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function click(element: HTMLElement) { await act(async () => element.click()); }
+async function check() {
+  await act(async () => {
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+}
+
+beforeEach(async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<App />));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+describe('analysis workflow', () => {
+  it('defaults to local checks and invalidates results on input or consent changes', async () => {
+    expect(checkbox().checked).toBe(false);
+    await enter('Send your password immediately.');
+    await check();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(text()).toContain('Analysis source: limited local rules.');
+    await enter('Dinner at six.');
+    expect(container.querySelector('.results')).toBeNull();
+    await check();
+    await click(checkbox());
+    expect(container.querySelector('.results')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends corrected OCR text only after explicit consent and Check', async () => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:fixture') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    vi.mocked(extractScreenshot).mockImplementation(async (_file, options) => {
+      options?.onValidated?.();
+      return 'Send your passw0rd.';
+    });
+    await click(checkbox());
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('#screenshot')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['image'], 'message.png', { type: 'image/png' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(messageInput().value).toBe('Send your passw0rd.');
+    expect(fetchMock).not.toHaveBeenCalled();
+    await enter('Send your password.');
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(cloudResult)));
+    await check();
+    expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify({ message: 'Send your password.' }));
+    expect(text()).toContain('Analysis source: DeepSeek cloud AI.');
+    expect(text()).toContain('No warning signs were identified in this analysis.');
+    expect(text()).toContain(nextStep);
+    expect(text()).toContain('not prove the message is safe');
+  });
+
+  it('shows validated cloud evidence in existing highlights and warning cards', async () => {
+    await enter('Please send money.');
+    await click(checkbox());
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ nextStep, warnings: [{ type: 'payment', title: 'Payment requested', explanation: 'Verify who is asking before paying.', matchedText: 'send money', start: 7, end: 17 }] })));
+    await check();
+    expect(container.querySelector('mark')?.textContent).toBe('send money');
+    expect(text()).toContain('Payment requested');
+    expect(text()).toContain(nextStep);
+  });
+
+  it('labels local fallback after a server failure without exposing its body', async () => {
+    await enter('Send your password.');
+    await click(checkbox());
+    fetchMock.mockResolvedValue(new Response('private provider details', { status: 503 }));
+    await check();
+    expect(text()).toContain('Cloud analysis was unavailable. Limited local checks were used instead.');
+    expect(text()).toContain('Analysis source: limited local rules.');
+    expect(text()).toContain('Request for sensitive information');
+    expect(text()).not.toContain('private provider details');
+  });
+
+  it.each(['Cancel analysis and keep message', 'Clear'])('ignores late cloud replies after %s and does not run fallback', async (label) => {
+    await enter('Send your password.');
+    await click(checkbox());
+    let resolve!: (value: Response) => void;
+    fetchMock.mockImplementation(() => new Promise<Response>((done) => { resolve = done; }));
+    await check();
+    expect(messageInput().disabled).toBe(true);
+    expect(document.activeElement).toBe(button('Cancel analysis and keep message'));
+    const requestSignal = fetchMock.mock.calls[0][1].signal as AbortSignal;
+    await click(button(label));
+    expect(requestSignal.aborted).toBe(true);
+    expect(messageInput().value).toBe(label === 'Clear' ? '' : 'Send your password.');
+    expect(document.activeElement).toBe(messageInput());
+    await act(async () => resolve(new Response(JSON.stringify(cloudResult))));
+    expect(container.querySelector('.results')).toBeNull();
+    expect(messageInput().disabled).toBe(false);
+  });
+
+  it('keeps long messages intact and uses explicit local fallback without a fetch', async () => {
+    const message = 'a'.repeat(8001) + ' password';
+    await enter(message);
+    await click(checkbox());
+    await check();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(messageInput().value).toBe(message);
+    expect(text()).toContain('8,000 characters');
+    expect(text()).toContain('full message');
+    expect(container.querySelector('mark')?.textContent).toBe('password');
+  });
+
+  it('does not replace a retry result with the cancelled request reply', async () => {
+    await enter('Send your password.');
+    await click(checkbox());
+    let resolveOld!: (value: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((done) => { resolveOld = done; }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(cloudResult)));
+    await check();
+    await click(button('Cancel analysis and keep message'));
+    await enter('Dinner at six.');
+    await check();
+    expect(container.querySelector('.highlighted-message')?.textContent).toBe('Dinner at six.');
+    await act(async () => resolveOld(new Response(JSON.stringify(cloudResult))));
+    expect(container.querySelector('.highlighted-message')?.textContent).toBe('Dinner at six.');
+    expect(text()).toContain('Analysis source: DeepSeek cloud AI.');
+  });
+});
+
+
+it('shows tailored local advice and optional recovery help without a cloud request', async () => {
+  await enter('Install AnyDesk so I can fix your computer.');
+  await check();
+  expect(text()).toContain('Request for device access');
+  expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not install software');
+  const details = container.querySelector('details')!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector('summary')?.textContent).toContain('Already paid');
+  expect(details.textContent).toContain('Recovery is not guaranteed');
+  expect(details.querySelector('a')?.href).toBe('https://www.identitytheft.gov/');
+  expect(fetchMock).not.toHaveBeenCalled();
+});

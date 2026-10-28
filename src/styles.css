@@ -17,7 +17,9 @@ button, textarea, input { font: inherit; }
 
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+summary:focus-visible,
+a:focus-visible {
   outline: 3px solid #2d63ff;
   outline-offset: 3px;
 }
@@ -98,9 +100,18 @@ input[type="file"]::file-selector-button { min-height: 44px; margin-right: 12px;
 .next-step { margin-top: 18px; padding: 16px; border-radius: 12px; background: #eef8f1; border: 1px solid #b9dbc3; }
 .next-step h3, .no-match h3 { margin-top: 0; }
 .no-match { padding: 4px 0; line-height: 1.6; }
+.cloud-option { margin-top: 18px; padding: 16px; border: 1px solid #9ca9bf; border-radius: 10px; }
+.cloud-option label { display: flex; align-items: center; gap: 12px; min-height: 44px; line-height: 1.5; cursor: pointer; }
+.cloud-option input { flex: 0 0 auto; width: 24px; height: 24px; margin: 0; }
+.cloud-progress { margin-top: 16px; }
+.analysis-source { font-weight: 700; }
+.fallback-notice { padding: 12px; border-left: 4px solid #7b3e05; background: #fff8f0; }
 
 @media (max-width: 560px) {
   .page-shell { width: min(100% - 20px, 860px); padding-top: 28px; }
   .panel, .results { padding: 18px; }
   .button-row button { width: 100%; }
 }
+
+.next-step summary { cursor: pointer; min-height: 44px; padding: 10px 0; font-weight: 700; line-height: 1.5; }
+.next-step li { margin-bottom: 12px; line-height: 1.6; }

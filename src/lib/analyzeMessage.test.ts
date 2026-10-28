@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeMessage } from './analyzeMessage';
+import { analyzeMessage, saferNextStep } from './analyzeMessage';
 
 describe('analyzeMessage', () => {
   it('detects urgency', () => {
@@ -71,5 +71,40 @@ describe('analyzeMessage', () => {
 
   it('ignores invalid URLs and hosts that merely include a shortener name', () => {
     expect(analyzeMessage('https:// http://bit.ly.evil.example/x https://example.com/bit.ly')).toEqual([]);
+  });
+});
+
+describe('expanded warning guidance', () => {
+  it.each([
+    ['Please keep this between us.', 'secrecy'],
+    ['Install AnyDesk so I can fix your computer.', 'remote_access'],
+    ['Pay a fee to unlock your earnings.', 'upfront_fee'],
+    ['Deposit this check and send the difference to us.', 'fake_check'],
+    ['This offers guaranteed returns.', 'investment'],
+  ])('highlights evidence in %s', (message, type) => {
+    const warning = analyzeMessage(message).find((item) => item.type === type)!;
+    expect(warning).toBeDefined();
+    expect(message.slice(warning.start, warning.end)).toBe(warning.matchedText);
+    expect(warning.explanation.length).toBeLessThanOrEqual(350);
+  });
+  it.each(['I installed a new app yesterday.', 'Your check arrived.', 'Here is my investment reading list.', 'The job interview is tomorrow.'])('avoids broad new matches: %s', (message) => {
+    expect(analyzeMessage(message)).toEqual([]);
+  });
+});
+
+
+describe('saferNextStep', () => {
+  it.each([
+    ['Install AnyDesk and send money.', 'Do not install software'],
+    ['Deposit this check and send the difference.', 'Contact your bank'],
+    ['Share your password and send money.', 'Do not reply with passwords'],
+    ['Pay a fee to unlock earnings.', 'Pause the payment'],
+    ['Guaranteed returns on this investment.', 'financial regulator'],
+    ['Send money now.', 'Confirm the purpose and recipient'],
+    ['Keep this between us.', 'talk with someone you trust'],
+    ['Visit https://bit.ly/test', 'Leave the message’s link unopened'],
+    ['Dinner is ready.', 'Contact the person or organization'],
+  ])('gives specific advice for %s', (message, advice) => {
+    expect(saferNextStep(analyzeMessage(message))).toContain(advice);
   });
 });

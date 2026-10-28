@@ -1,8 +1,17 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import HighlightedMessage from './components/HighlightedMessage';
 import WarningCard from './components/WarningCard';
-import { analyzeMessage, type Warning } from './lib/analyzeMessage';
+import { analyzeMessage, saferNextStep, type Warning } from './lib/analyzeMessage';
 import { extractScreenshot, type OcrProgress } from './lib/ocr';
+import { analyzeWithCloud } from './lib/cloudAnalysis';
+
+interface AnalysisResult {
+  message: string;
+  warnings: Warning[];
+  source: 'local' | 'deepseek';
+  nextStep: string;
+  fallback?: string;
+}
 
 const samples = [
   {
@@ -22,28 +31,38 @@ const samples = [
 function App() {
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const cancelCloudButton = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController | null>(null);
+  const analysisRequest = useRef<AbortController | null>(null);
   const screenshotUrl = useRef<string | null>(null);
   const [message, setMessage] = useState('');
-  const [result, setResult] = useState<{ message: string; warnings: Warning[] } | null>(null);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<OcrProgress | null>(null);
   const [ocrError, setOcrError] = useState('');
   const [status, setStatus] = useState('Ready to check a message.');
   const [focusRevision, setFocusRevision] = useState(0);
+  const [cloudEnabled, setCloudEnabled] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const pending = busy || checking;
 
   useEffect(() => () => {
-    request.current?.abort();
+    const previousOcr = request.current;
+    const previousAnalysis = analysisRequest.current;
     request.current = null;
+    analysisRequest.current = null;
+    previousOcr?.abort();
+    previousAnalysis?.abort();
     if (screenshotUrl.current) URL.revokeObjectURL(screenshotUrl.current);
     screenshotUrl.current = null;
   }, []);
 
   useEffect(() => {
-    if (busy) cancelButton.current?.focus();
+    if (checking) cancelCloudButton.current?.focus();
+    else if (busy) cancelButton.current?.focus();
     else if (focusRevision > 0) messageInput.current?.focus();
-  }, [busy, focusRevision]);
+  }, [busy, checking, focusRevision]);
 
   function replaceScreenshot(url: string | null) {
     if (screenshotUrl.current) URL.revokeObjectURL(screenshotUrl.current);
@@ -59,7 +78,7 @@ function App() {
   }
 
   function loadSample(value: string) {
-    if (busy) return;
+    if (pending) return;
     replaceScreenshot(null);
     setMessage(value);
     setResult(null);
@@ -67,21 +86,61 @@ function App() {
     setStatus('Example loaded. Choose Check message to see its results.');
   }
 
-  function handleSubmit(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (busy || !message.trim()) return;
-    const warnings = analyzeMessage(message);
-    setResult({ message, warnings });
-    setStatus(warnings.length
-      ? `Check complete. ${warnings.length} possible warning ${warnings.length === 1 ? 'sign' : 'signs'} found. Results are below.`
-      : 'Check complete. No warning signs matched our current rules. This does not prove the message is safe. Results are below.');
+    if (pending || analysisRequest.current || request.current || !message.trim()) return;
+    const snapshot = message;
+    function showLocal(fallback?: string) {
+      const warnings = analyzeMessage(snapshot);
+      setResult({ message: snapshot, warnings, source: 'local', nextStep: saferNextStep(warnings), fallback });
+      setStatus(`${fallback ?? 'Local check complete.'} ${warnings.length} possible warning signs found. Results are below. This does not prove the message is safe.`);
+    }
+    if (!cloudEnabled) {
+      showLocal();
+      return;
+    }
+
+    const controller = new AbortController();
+    analysisRequest.current = controller;
+    const isCurrent = () => analysisRequest.current === controller && !controller.signal.aborted;
+    setResult(null);
+    setChecking(true);
+    setStatus('Analyzing the message with DeepSeek. You can cancel and keep your message.');
+    setFocusRevision((value) => value + 1);
+    try {
+      const analysis = await analyzeWithCloud(snapshot, controller.signal);
+      if (!isCurrent()) return;
+      setResult({ message: snapshot, ...analysis, source: 'deepseek' });
+      setStatus(`DeepSeek analysis complete. ${analysis.warnings.length} possible warning signs found. Results are below. This does not prove the message is safe.`);
+    } catch (error) {
+      if (!isCurrent()) return;
+      showLocal(error instanceof Error ? error.message : 'Cloud analysis was unavailable. Limited local checks were used instead.');
+    } finally {
+      if (isCurrent()) {
+        analysisRequest.current = null;
+        setChecking(false);
+      }
+    }
+  }
+
+  function cancelAnalysis() {
+    const previousAnalysis = analysisRequest.current;
+    analysisRequest.current = null;
+    previousAnalysis?.abort();
+    setChecking(false);
+    setStatus('Cloud analysis cancelled. Your message is unchanged. You can check it again or turn off cloud analysis.');
+    setFocusRevision((value) => value + 1);
   }
 
   function reset() {
     const previousRequest = request.current;
+    const previousAnalysis = analysisRequest.current;
     request.current = null;
+    analysisRequest.current = null;
     previousRequest?.abort();
+    previousAnalysis?.abort();
     setBusy(false);
+    setChecking(false);
     setProgress(null);
     setMessage('');
     setResult(null);
@@ -94,7 +153,7 @@ function App() {
   async function readScreenshot(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || busy || request.current) return;
+    if (!file || pending || request.current || analysisRequest.current) return;
 
     const controller = new AbortController();
     request.current = controller;
@@ -159,7 +218,7 @@ function App() {
           <p id="examples-label">Try a made-up message</p>
           <div className="button-row">
             {samples.map((sample) => (
-              <button key={sample.label} type="button" className="secondary" disabled={busy} onClick={() => loadSample(sample.message)}>
+              <button key={sample.label} type="button" className="secondary" disabled={pending} onClick={() => loadSample(sample.message)}>
                 {sample.label}
               </button>
             ))}
@@ -169,7 +228,7 @@ function App() {
         <div className="screenshot-input">
           <label htmlFor="screenshot">Choose a screenshot to read</label>
           <p id="screenshot-formats" className="supporting-text">PNG, JPEG, or WebP, up to 10 MiB and 16 megapixels. English text only. The image is read in your browser.</p>
-          <input id="screenshot" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} aria-describedby="screenshot-formats" onChange={readScreenshot} />
+          <input id="screenshot" type="file" accept="image/png,image/jpeg,image/webp" disabled={pending} aria-describedby="screenshot-formats" onChange={readScreenshot} />
           {busy && (
             <div className="ocr-progress">
               <label htmlFor="ocr-progress">{progress?.stage ?? 'Reading screenshot'}</label>
@@ -185,7 +244,7 @@ function App() {
             <h3>Review screenshot text</h3>
             <p id="screenshot-help">Text recognition can make mistakes. Compare the image with the editable text below. Correct any missing or incorrect words before choosing Check message.</p>
             <img className="screenshot-image" src={screenshot} alt="Selected screenshot for comparison with the editable message text below." />
-            {!busy && <button type="button" className="secondary" onClick={reset}>Return to pasted text</button>}
+            {!pending && <button type="button" className="secondary" onClick={reset}>Return to pasted text</button>}
           </div>
         )}
 
@@ -197,13 +256,28 @@ function App() {
             value={message}
             onChange={(event) => changeMessage(event.target.value)}
             aria-describedby={screenshot ? 'screenshot-help privacy-note' : 'privacy-note'}
-            disabled={busy}
+            disabled={pending}
             rows={8}
             placeholder="Paste a suspicious message here..."
           />
-          <p id="privacy-note" className="supporting-text">This prototype checks the text in your browser. No account is needed.</p>
+          <p id="privacy-note" className="supporting-text">Local checks and screenshot reading happen in your browser. No account is needed.</p>
+          <div className="cloud-option">
+            <label htmlFor="cloud-analysis">
+              <input id="cloud-analysis" type="checkbox" checked={cloudEnabled} disabled={pending} aria-describedby="cloud-privacy" onChange={(event) => {
+                setCloudEnabled(event.target.checked);
+                setResult(null);
+                setStatus('Analysis choice changed. Choose Check message for new results.');
+              }} />
+              Use DeepSeek cloud analysis
+            </label>
+            <p id="cloud-privacy" className="supporting-text">When selected, Check message sends the editable message text to DeepSeek, an external AI provider. The screenshot image stays in your browser. AI can make mistakes. Cancel cannot recall text already sent or guarantee avoided charges.</p>
+          </div>
+          {checking && <div className="cloud-progress">
+            <p>Analyzing with DeepSeek…</p>
+            <button ref={cancelCloudButton} type="button" className="secondary" onClick={cancelAnalysis}>Cancel analysis and keep message</button>
+          </div>}
           <div className="button-row">
-            <button type="submit" className="primary" disabled={busy || !message.trim()}>
+            <button type="submit" className="primary" disabled={pending || !message.trim()}>
               Check message
             </button>
             {(message || result || screenshot || busy) && (
@@ -219,10 +293,15 @@ function App() {
       {result !== null && (
         <section className="results" aria-labelledby="results-heading">
           <h2 id="results-heading">What we found</h2>
+          <p className="analysis-source">{result.source === 'deepseek' ? 'Analysis source: DeepSeek cloud AI.' : 'Analysis source: limited local rules.'}</p>
+          {result.fallback && <p className="fallback-notice">{result.fallback}</p>}
+          <p>This does <strong>not</strong> prove the message is safe. Warnings and explanations can be incomplete or wrong.</p>
           <h3>Message checked</h3>
           <p>{result.warnings.length
             ? 'Marked text shows the evidence behind the warnings. Each warning also quotes the matching text below.'
-            : 'This is the text we checked. No text matched our current warning rules.'}</p>
+            : result.source === 'deepseek'
+              ? 'This is the text we checked. No warning signs were identified in this analysis.'
+              : 'This is the text we checked. No text matched our current warning rules.'}</p>
           <HighlightedMessage message={result.message} warnings={result.warnings} />
           {result.warnings.length > 0 ? (
             <>
@@ -234,22 +313,27 @@ function App() {
                   <WarningCard key={`${warning.type}-${index}`} warning={warning} />
                 ))}
               </div>
-              <div className="next-step">
-                <h3>Safer next step</h3>
-                <p>
-                  Do not use a link or contact method from the suspicious message. Do not send money or share passwords or codes in response.
-                  If it claims to be from someone you know, contact that person or organization using a method you already trust.
-                </p>
-              </div>
             </>
           ) : (
             <div className="no-match">
-              <h3>No warning signs matched our current rules.</h3>
-              <p>
-                This does <strong>not</strong> prove the message is safe. If you are unsure, contact the person or organization through a method you already trust.
-              </p>
+              <h3>{result.source === 'deepseek' ? 'No warning signs were identified in this analysis.' : 'No warning signs matched our current rules.'}</h3>
             </div>
           )}
+          <div className="next-step">
+            <h3>Safer next step</h3>
+            <p>{result.nextStep}</p>
+            <details>
+              <summary>Already paid, shared information, or gave access?</summary>
+              <ul>
+                <li><strong>Sent money?</strong> Contact your bank, payment service, or gift-card issuer immediately through a trusted channel. Ask whether they can stop or reverse the payment. Recovery is not guaranteed; do not pay anyone promising to get it back.</li>
+                <li><strong>Shared a password or code?</strong> Open the service’s known website or app, change the password (and any reused passwords), review account activity, and contact its official support if you cannot sign in. Turn on multifactor authentication.</li>
+                <li><strong>Shared identity information?</strong> In the U.S., visit <a href="https://www.identitytheft.gov/">IdentityTheft.gov</a> for a recovery plan. Elsewhere, contact your local identity-theft or consumer-protection service.</li>
+                <li><strong>Gave device access?</strong> End the remote session. Update your security software and run a scan; ask a trusted technician for help. Use another trusted device to secure exposed accounts.</li>
+              </ul>
+              <p>Keep messages, receipts, and transaction details. Report suspicious contact through the platform’s reporting tool. In the U.S., report it at <a href="https://reportfraud.ftc.gov/">ReportFraud.ftc.gov</a>.</p>
+              <p>Guidance: <a href="https://consumer.ftc.gov/articles/what-do-if-you-were-scammed">FTC recovery steps</a>. ScamLens cannot verify a sender or guarantee recovery.</p>
+            </details>
+          </div>
         </section>
       )}
     </main>
