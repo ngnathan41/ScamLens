@@ -11,39 +11,49 @@ export interface Warning {
 }
 
 const urgencyPatterns = [
-  /act now/i,
-  /immediately/i,
-  /urgent/i,
-  /within 24 hours/i,
-  /account (?:will be|is) (?:closed|locked|suspended)/i,
+  /\bact\s+now\b/gi,
+  /\bimmediately\b/gi,
+  /\burgent(?:ly)?\b/gi,
+  /\bwithin\s+24\s+hours\b/gi,
+  /\baccount\s+(?:will\s+be|is)\s+(?:closed|locked|suspended)\b/gi,
 ];
 
 const credentialPatterns = [
-  /password/i,
-  /verification code/i,
-  /social security/i,
-  /ssn/i,
-  /confirm your identity/i,
-  /login information/i,
-  /(?:share|send|reveal) (?:your |the )?(?:seed|recovery) phrase/i,
+  /\bpasswords?\b/gi,
+  /\bverification\s+codes?\b/gi,
+  /\bsocial\s+security\b/gi,
+  /\bssn\b/gi,
+  /\bconfirm\s+your\s+identity\b/gi,
+  /\blogin\s+information\b/gi,
+  /\b(?:share|send|reveal)\s+(?:(?:your|the)\s+)?(?:seed|recovery)\s+phrase\b/gi,
+  /\bone-time passcode\b/gi,
 ];
 
+// Scope common non-disclosure advice to its own clause, including lists of credentials.
+const credentialAdvice = /\b(?:never(?:\s+ever)?|(?:do|should|must|will)\s+not|(?:don|shouldn|mustn|won)['’]t|avoid)\s+(?:shar(?:e|ing)|send(?:ing)?|reply(?:ing)?|giv(?:e|ing)|provid(?:e|ing)|reveal(?:ing)?|disclos(?:e|ing)|enter(?:ing)?|confirm(?:ing)?|ask(?:ing)?|request(?:ing)?)\b(?:(?![.!?;:—]|\b(?:but|however|instead|then)\b|(?:\b(?:and|or)\s+|[,\r\n]\s*)(?:please\s+)?(?:reply|send|share|provide|give|reveal|enter|confirm)\b)[\s\S])*/gi;
+
 const paymentPatterns = [
-  /gift card/i,
-  /wire transfer/i,
-  /send money/i,
-  /payment required/i,
-  /pay immediately/i,
-  /crypto(?:currency)?/i,
+  /\bgift\s+cards?\b/gi,
+  /\bwire\s+transfers?\b/gi,
+  /\bsend\s+money\b/gi,
+  /\bpayment\s+required\b/gi,
+  /\bpay\s+immediately\b/gi,
+  /\bcrypto(?:currency|currencies)?\b/gi,
 ];
 
 const shortenerHosts = new Set(['bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly']);
+// Read the whole address, including ordinary hosts, so a path or query cannot be mistaken for a shortener.
+const urlCandidates = /(?<![\p{L}\p{N}_@.。．｡\/\\%+=-])(?:https?:\/\/[^\s<>"“”]+|(?:[a-z0-9-]+[.。．｡])+[a-z]{2,}(?![\p{L}\p{N}_@-]|[.。．｡][\p{L}\p{N}_-])(?:[/:?#][^\s<>"“”]*)?)/giu;
 
-function firstMatch(message: string, patterns: RegExp[]): Pick<Warning, 'matchedText' | 'start' | 'end'> | null {
+type TextRange = Pick<Warning, 'start' | 'end'>;
+
+function firstMatch(message: string, patterns: RegExp[], excluded: TextRange[] = []): (TextRange & { matchedText: string }) | null {
   for (const pattern of patterns) {
-    const match = message.match(pattern);
-    if (match?.[0] && match.index !== undefined) {
-      return { matchedText: match[0], start: match.index, end: match.index + match[0].length };
+    for (const { 0: matchedText, index: start } of message.matchAll(pattern)) {
+      const end = start + matchedText.length;
+      if (!excluded.some((range) => start >= range.start && end <= range.end)) {
+        return { matchedText, start, end };
+      }
     }
   }
   return null;
@@ -63,7 +73,10 @@ export function analyzeMessage(message: string): Warning[] {
     });
   }
 
-  const credentials = firstMatch(message, credentialPatterns);
+  const advice = Array.from(message.matchAll(credentialAdvice), ({ 0: matchedText, index: start }) => ({
+    start, end: start + matchedText.length,
+  }));
+  const credentials = firstMatch(message, credentialPatterns, advice);
   if (credentials) {
     warnings.push({
       type: 'credentials',
@@ -87,20 +100,20 @@ export function analyzeMessage(message: string): Warning[] {
 
   // shortcut: local rules match wording, not intent; use contextual evaluation before broadening these patterns.
   const extraRules: { type: WarningType; title: string; patterns: RegExp[]; explanation: string }[] = [
-    { type: 'secrecy', title: 'Pressure to keep a request secret', patterns: [/keep (?:this|it) (?:between us|secret)/i, /do not tell (?:anyone|your bank|your family)/i, /don't tell (?:anyone|your bank|your family)/i], explanation: 'Secrecy can isolate you from people who could help check a request. Privacy can be legitimate, but pressure to hide a payment or avoid your bank deserves caution.' },
-    { type: 'remote_access', title: 'Request for device access', patterns: [/(?:give|grant|allow) (?:me |us |them )?remote access/i, /(?:install|download) (?:AnyDesk|TeamViewer|remote[- ]access (?:software|app))/i, /(?:disable|turn off) (?:your )?(?:antivirus|security software)/i], explanation: 'Remote access or disabling security can let someone view private information or control your device. These tools have legitimate uses; an unexpected request needs independent verification first.' },
-    { type: 'upfront_fee', title: 'Paying before receiving a benefit', patterns: [/pay (?:a |the )?(?:fee|tax|deposit|money) to (?:claim|unlock|receive|start|recover)/i, /pay (?:to get|for) (?:a |the )?job/i], explanation: 'Paying first to get a job, prize, earnings, or recovered funds can be a way to take your money without delivering the promised benefit. Verify the offer independently before paying.' },
-    { type: 'fake_check', title: 'Deposit a check and forward money', patterns: [/deposit (?:this|the|a) (?:check|cheque)[\s\S]{0,100}?(?:send|return|wire) (?:back |the |some |any )?(?:money|difference|remainder|balance)/i], explanation: 'A deposited check can appear available before the bank discovers it is fake. If you forward money and the check is reversed, you may owe the bank. Check with your bank before moving any funds.' },
-    { type: 'investment', title: 'Promise of guaranteed returns', patterns: [/guaranteed (?:profit|returns?|income)/i, /risk[- ]free investment/i], explanation: 'Promises of guaranteed profits or risk-free investing hide the possibility of loss. A convincing website or displayed account balance does not verify an investment or show that you can withdraw the money.' },
+    { type: 'secrecy', title: 'Pressure to keep a request secret', patterns: [/\bkeep (?:this|it) (?:between us|secret)\b/gi, /\bdo not tell (?:anyone|your bank|your family)\b/gi, /\bdon['’]t tell (?:anyone|your bank|your family)\b/gi], explanation: 'Secrecy can isolate you from people who could help check a request. Privacy can be legitimate, but pressure to hide a payment or avoid your bank deserves caution.' },
+    { type: 'remote_access', title: 'Request for device access', patterns: [/\b(?:give|grant|allow) (?:me |us |them )?remote access\b/gi, /\b(?:install|download) (?:AnyDesk|TeamViewer|remote[- ]access (?:software|apps?))\b/gi, /\b(?:disable|turn off) (?:your )?(?:antivirus|security software)\b/gi], explanation: 'Remote access or disabling security can let someone view private information or control your device. These tools have legitimate uses; an unexpected request needs independent verification first.' },
+    { type: 'upfront_fee', title: 'Paying before receiving a benefit', patterns: [/\bpay (?:a |the )?(?:fee|tax|deposit|money) to (?:claim|unlock|receive|start|recover)\b/gi, /\bpay (?:to get|for) (?:a |the )?job\b/gi], explanation: 'Paying first to get a job, prize, earnings, or recovered funds can be a way to take your money without delivering the promised benefit. Verify the offer independently before paying.' },
+    { type: 'fake_check', title: 'Deposit a check and forward money', patterns: [/\bdeposit (?:this|the|a) (?:check|cheque)\b[\s\S]{0,100}?\b(?:send|return|wire) (?:back |the |some |any )?(?:money|difference|remainder|balance)\b/gi], explanation: 'A deposited check can appear available before the bank discovers it is fake. If you forward money and the check is reversed, you may owe the bank. Check with your bank before moving any funds.' },
+    { type: 'investment', title: 'Promise of guaranteed returns', patterns: [/\bguaranteed (?:profits?|returns?|income)\b/gi, /\brisk[- ]free investments?\b/gi], explanation: 'Promises of guaranteed profits or risk-free investing hide the possibility of loss. A convincing website or displayed account balance does not verify an investment or show that you can withdraw the money.' },
   ];
   for (const { patterns, ...rule } of extraRules) {
     const match = firstMatch(message, patterns);
     if (match) warnings.push({ ...rule, ...match });
   }
 
-  for (const match of message.matchAll(/https?:\/\/[^\s]+|www\.[^\s]+/gi)) {
+  for (const match of message.matchAll(urlCandidates)) {
     // shortcut: terminal punctuation is treated as prose; use a fuller parser if real URLs require it.
-    const rawUrl = match[0].replace(/[.,!?;:)\]}'"]+$/, '');
+    const rawUrl = match[0].replace(/[.,!?;:)\]}'"’]+$/, '');
     const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     try {
       const hostname = new URL(normalized).hostname.replace(/^www\./, '').toLowerCase();
@@ -111,8 +124,8 @@ export function analyzeMessage(message: string): Warning[] {
           explanation:
             'This shortened address hides the destination in the message. That does not prove it is harmful, but you cannot judge the destination from this text. Open a trusted app or type a known website address instead.',
           matchedText: rawUrl,
-          start: match.index!,
-          end: match.index! + rawUrl.length,
+          start: match.index,
+          end: match.index + rawUrl.length,
         });
       }
     } catch {

@@ -150,6 +150,15 @@ function App() {
     setFocusRevision((value) => value + 1);
   }
 
+  function cancelScreenshot() {
+    const previousRequest = request.current;
+    request.current = null;
+    previousRequest?.abort();
+    setBusy(false);
+    setProgress(null);
+    setStatus('Screenshot reading cancelled. You can continue editing the message.');
+  }
+
   async function readScreenshot(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -168,12 +177,6 @@ function App() {
     try {
       const text = await extractScreenshot(file, {
         signal: controller.signal,
-        onValidated: () => {
-          if (!isCurrent()) return;
-          replaceScreenshot(URL.createObjectURL(file));
-          setMessage('');
-          setResult(null);
-        },
         onProgress: (update) => {
           if (!isCurrent()) return;
           setProgress(update);
@@ -187,7 +190,9 @@ function App() {
         },
       });
       if (!isCurrent()) return;
+      replaceScreenshot(URL.createObjectURL(file));
       setMessage(text);
+      setResult(null);
       setStatus('Screenshot text is ready. Compare it with the image and correct any mistakes, then choose Check message.');
     } catch (error) {
       if (!isCurrent()) return;
@@ -233,7 +238,7 @@ function App() {
             <div className="ocr-progress">
               <label htmlFor="ocr-progress">{progress?.stage ?? 'Reading screenshot'}</label>
               <progress id="ocr-progress" max={100} value={progress?.percent} />
-              <button ref={cancelButton} type="button" className="secondary" onClick={reset}>Cancel and return to pasted text</button>
+              <button ref={cancelButton} type="button" className="secondary" onClick={cancelScreenshot}>Cancel screenshot reading</button>
             </div>
           )}
           {ocrError && <p className="ocr-error" role="alert">{ocrError}</p>}

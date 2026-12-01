@@ -12,6 +12,80 @@ describe('analyzeMessage', () => {
     expect(results.some((item) => item.type === 'credentials')).toBe(true);
   });
 
+  it.each([
+    'Please review the className property.',
+    'Send mySSN.',
+    'Send SSNumber.',
+    'Send myone-time passcode.',
+    'Send one-time passcodes.',
+  ])('does not match credential terms inside larger words: %s', (message) => {
+    expect(analyzeMessage(message)).toEqual([]);
+  });
+
+  it.each([
+    ['sSn', 'sSn', 0, 3],
+    ['Send (SsN).', 'SsN', 6, 9],
+    ['Send ssN', 'ssN', 5, 8],
+    ['className; sSn', 'sSn', 11, 14],
+    ['  🔎\nOne-TiMe PaSsCoDe.', 'One-TiMe PaSsCoDe', 5, 22],
+  ])('detects standalone credential terms with exact evidence: %s', (message, matchedText, start, end) => {
+    const results = analyzeMessage(message);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ type: 'credentials', matchedText, start, end });
+    expect(message.slice(start, end)).toBe(matchedText);
+  });
+
+  it('preserves existing credential priority when a passcode appears earlier', () => {
+    const message = 'one-time passcode; Send your recovery phrase.';
+    const results = analyzeMessage(message);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      type: 'credentials', matchedText: 'Send your recovery phrase', start: 19, end: 44,
+    });
+  });
+
+  it.each([
+    ['Act now', 'urgency', 'Act now'],
+    ['This is urgent.', 'urgency', 'urgent'],
+    ['Respond urgently.', 'urgency', 'urgently'],
+    ['Pay by gift card.', 'payment', 'gift card'],
+    ['Pay in cryptocurrency.', 'payment', 'cryptocurrency'],
+    ['Reply with your password.', 'credentials', 'password'],
+    ['Reply with your verification code.', 'credentials', 'verification code'],
+    ['Reply with your verification\ncode.', 'credentials', 'verification\ncode'],
+    ['Never share your password. Reply with your password.', 'credentials', 'password'],
+    ['Never share your password\nReply with your password.', 'credentials', 'password'],
+    ['Don’t send your password, but reply with your verification code.', 'credentials', 'verification code'],
+    ['See example.org/bit.ly and (BIT.LY/demo).', 'link', 'BIT.LY/demo'],
+    ['See BIT。LY/demo.', 'link', 'BIT。LY/demo'],
+    ['See “tinyurl.com/demo” for details.', 'link', 'tinyurl.com/demo'],
+    ['See <https://bit.ly/example>.', 'link', 'https://bit.ly/example'],
+  ] as const)('finds the correct evidence in %s', (message, type, matchedText) => {
+    const [warning, ...others] = analyzeMessage(message);
+    const start = message.lastIndexOf(matchedText);
+    expect(others).toEqual([]);
+    expect(warning).toMatchObject({ type, matchedText, start, end: start + matchedText.length });
+  });
+
+  it.each([
+    'The insurgent group left.',
+    'The cryptography lecture starts at noon.',
+    'Never share your password.',
+    'Do not send your password or verification code to anyone.',
+    'Never send your recovery phrase.',
+    'Never confirm your identity through an unsolicited link.',
+    'Use a passwordless login.',
+    'I am uninstalling AnyDesk.',
+    'They offered unguaranteed returns.',
+    'See bit.ly.example, notbit.ly, and bit.ly-example.',
+    'See bit.ly。example/x, bit.ly．example/x, and bit.ly｡example/x.',
+    'Write to www.example@bit.ly.',
+    'Write to name@bit.ly or look at example.org/?next=bit.ly/demo.',
+    'See https://example.org/bit.ly/demo.',
+  ])('does not flag %s', (message) => {
+    expect(analyzeMessage(message)).toEqual([]);
+  });
+
   it('detects shortened links', () => {
     const results = analyzeMessage('Open https://bit.ly/example to verify your account.');
     expect(results.some((item) => item.type === 'link')).toBe(true);

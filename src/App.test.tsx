@@ -65,6 +65,56 @@ describe('analysis workflow', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('clears a checked example and returns focus so the next message can be typed', async () => {
+    expect(button('Check message').disabled).toBe(true);
+    await enter('  \n  ');
+    expect(button('Check message').disabled).toBe(true);
+    await click(button('Urgent account request'));
+    await click(button('Check message'));
+    expect(container.querySelectorAll('.warning-card')).toHaveLength(3);
+    button('Clear').focus();
+    await click(button('Clear'));
+    expect(document.activeElement).toBe(messageInput());
+    expect(messageInput().value).toBe('');
+    expect(container.querySelector('.results')).toBeNull();
+    expect(button('Check message').disabled).toBe(true);
+    await enter('Dinner is at 6 tonight.');
+    await click(button('Check message'));
+    expect(text()).toContain('No warning signs matched our current rules');
+    expect(text()).toContain('not prove the message is safe');
+    await click(button('Urgent account request'));
+    expect(container.querySelector('.results')).toBeNull();
+  });
+
+  it.each(['failure', 'cancellation'])('preserves the checked draft on OCR %s', async (outcome) => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:fixture') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    let reject!: (error: Error) => void;
+    let signal: AbortSignal | undefined;
+    vi.mocked(extractScreenshot).mockImplementation((_file, options) => {
+      signal = options?.signal;
+      options?.onValidated?.();
+      return new Promise((_resolve, fail) => { reject = fail; });
+    });
+    await enter('Dinner is at 6 tonight.');
+    await check();
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('#screenshot')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['image'], 'message.png', { type: 'image/png' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    if (outcome === 'cancellation') {
+      await click(button('Cancel screenshot reading'));
+      expect(signal?.aborted).toBe(true);
+    }
+    await act(async () => reject(new Error('No readable text was found.')));
+    expect(messageInput().value).toBe('Dinner is at 6 tonight.');
+    expect(document.activeElement).toBe(messageInput());
+    expect(container.querySelector('.highlighted-message')?.textContent).toBe(messageInput().value);
+    expect(container.querySelector('.screenshot-preview')).toBeNull();
+    expect(Boolean(container.querySelector('.ocr-error'))).toBe(outcome === 'failure');
+  });
+
   it('sends corrected OCR text only after explicit consent and Check', async () => {
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:fixture') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
@@ -109,6 +159,26 @@ describe('analysis workflow', () => {
     expect(text()).toContain('Analysis source: limited local rules.');
     expect(text()).toContain('Request for sensitive information');
     expect(text()).not.toContain('private provider details');
+  });
+
+  it.each(['local', 'cloud fallback'])('shows exact passcode evidence and credential advice with %s analysis', async (source) => {
+    const message = '  🔎\nSend your One-TiMe PaSsCoDe.  ';
+    await enter(message);
+    if (source === 'cloud fallback') {
+      await click(checkbox());
+      fetchMock.mockResolvedValue(new Response('unavailable', { status: 503 }));
+    }
+    await check();
+    expect(fetchMock).toHaveBeenCalledTimes(source === 'cloud fallback' ? 1 : 0);
+    expect(text()).toContain('Analysis source: limited local rules.');
+    expect(container.querySelector('.highlighted-message')?.textContent).toBe(message);
+    expect(container.querySelectorAll('mark')).toHaveLength(1);
+    expect(container.querySelector('mark')?.textContent).toBe('One-TiMe PaSsCoDe');
+    expect(container.querySelector('.warning-match')?.textContent).toBe('Found: “One-TiMe PaSsCoDe”');
+    expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not reply with passwords or verification codes');
+    if (source === 'cloud fallback') {
+      expect(container.querySelector('.fallback-notice')?.textContent).toContain('Limited local checks were used instead.');
+    }
   });
 
   it.each(['Cancel analysis and keep message', 'Clear'])('ignores late cloud replies after %s and does not run fallback', async (label) => {

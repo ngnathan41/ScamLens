@@ -139,7 +139,7 @@ async function readProviderBody(response) {
 
 export async function analyzeWithDeepSeek(message, { apiKey, providerFetch = fetch, signal }) {
   let httpStatus = null;
-  let providerResponse = null;
+  let failure = 'network_error';
   try {
     const response = await providerFetch('https://api.deepseek.com/responses', {
       method: 'POST', redirect: 'error', signal,
@@ -152,11 +152,12 @@ export async function analyzeWithDeepSeek(message, { apiKey, providerFetch = fet
     });
     httpStatus = response.status;
     if (!response.ok) {
-      providerResponse = await readProviderBody(response).catch(() => null);
+      failure = 'http_error';
+      await response.body?.cancel().catch(() => {});
       throw new Error('Provider request failed.');
     }
+    failure = 'invalid_response';
     const envelope = await readProviderBody(response);
-    providerResponse = envelope;
     if (envelope.status !== 'completed' || envelope.error || envelope.incomplete_details || !Array.isArray(envelope.output)) {
       throw new Error('Incomplete analysis.');
     }
@@ -168,9 +169,7 @@ export async function analyzeWithDeepSeek(message, { apiKey, providerFetch = fet
     if (envelope.output.some((item) => !['message', 'reasoning'].includes(item?.type))) throw new Error('Unsupported provider output.');
     return normalizeAnalysis(JSON.parse(messages[0].content[0].text), message);
   } catch (error) {
-    // Requested local diagnostics include submitted text; never log authorization headers.
-    const diagnostic = JSON.stringify({ httpStatus, message, response: providerResponse, error: error instanceof Error ? error.message : 'Analysis failed.' });
-    console.error('[ScamLens DeepSeek failure]', apiKey ? diagnostic.replaceAll(apiKey, '[REDACTED_API_KEY]') : diagnostic);
+    console.error('[ScamLens DeepSeek failure]', JSON.stringify({ httpStatus, failure }));
     throw error;
   }
 }

@@ -112,22 +112,17 @@ it('constrains check, threat and permission interpretation in the provider contr
   expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toContain('extortion');
 });
 
-it('logs failed provider status, submitted text and returned JSON without the API key', async () => {
+it.each([
+  [402, { error: { code: 'insufficient_balance', message: 'fake-unit-key' } }, 'http_error', 'Provider request failed.'],
+  [200, envelope(sample('missing quote')), 'invalid_response', 'Invalid evidence.'],
+])('logs only safe diagnostics for provider HTTP %i', async (status, response, failure, error) => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    await expect(call(async () => Response.json({ error: { code: 'insufficient_balance', message: 'fake-unit-key' } }, { status: 402 }))).rejects.toThrow('Provider request failed');
-    const diagnostic = JSON.parse(log.mock.calls[0][1]);
-    expect(diagnostic).toMatchObject({ httpStatus: 402, message: 'Send password', response: { error: { code: 'insufficient_balance', message: '[REDACTED_API_KEY]' } } });
-    expect(log.mock.calls.flat().join(' ')).not.toContain('fake-unit-key');
-  } finally { log.mockRestore(); }
-});
-
-it('logs HTTP-success validation failures with the returned model response', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  try {
-    await expect(call(async () => Response.json(envelope(sample('missing quote'))))).rejects.toThrow('Invalid evidence');
-    expect(JSON.parse(log.mock.calls[0][1])).toMatchObject({ httpStatus: 200, error: 'Invalid evidence.', response: { status: 'completed' } });
-  } finally { log.mockRestore(); }
+    await expect(call(async () => Response.json(response, { status }))).rejects.toThrow(error);
+    expect(log.mock.calls).toEqual([[ '[ScamLens DeepSeek failure]', JSON.stringify({ httpStatus: status, failure }) ]]);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it('recovers whitespace-only OCR quote edits while keeping original offsets', () => {

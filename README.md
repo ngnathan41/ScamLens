@@ -54,7 +54,7 @@ npm run build
 
 ## Screenshot text recognition
 
-Select a screenshot using the file control. Once it passes validation, it replaces the current message. Recognition can take several seconds while the browser loads the engine and English model. Cancel stops the active job; a 90-second timeout covers validation, engine startup, and recognition. After extraction, compare the preview and editable text, correct errors, then select **Check message**. No analysis runs automatically.
+Select a screenshot using the file control. When text recognition succeeds, the screenshot and extracted text replace the current message. Cancelling or failing to read the screenshot preserves the current message and any results. Recognition can take several seconds while the browser loads the engine and English model. Cancel stops the active job; a 90-second timeout covers validation, engine startup, and recognition. After extraction, compare the preview and editable text, correct errors, then select **Check message**. No analysis runs automatically.
 
 Tesseract.js and the pinned English model are installed through npm. The preparation script runs before `npm run dev` and `npm run build`, copying the worker, engine variants, model, and license notices to generated `public/ocr/` assets. These files are served from the app's own origin, including when deployed below a base path; generated assets are ignored by Git and recreated from the lockfile. Deploy the entire `dist/` output, including its `ocr/` folder. Do not deploy only the JavaScript/CSS bundle.
 
@@ -78,7 +78,7 @@ See [the reviewed integration plan](docs/deepseek-integration-plan.md), [verific
 
 ## Limits and next steps
 
-Rules recognize only selected English patterns. They can flag legitimate wording such as “Never share your password” and miss suspicious messages that use other wording. Keyword warnings are reasons for caution, not findings of fraud. Only returned matches are highlighted; keyword categories return one match each, and recognized shortened URLs produce their own warnings. Deterministic domain mismatch checks are not implemented. Optional model-generated impersonation warnings are contextual suggestions, not sender authentication. ScamLens does not visit links or recover hidden destinations from screenshots.
+Rules recognize only selected English patterns. They can flag legitimate wording and miss suspicious messages that use other wording. Keyword warnings are reasons for caution, not findings of fraud. Only returned matches are highlighted; keyword categories return one match each, and recognized shortened URLs produce their own warnings. Deterministic domain mismatch checks are not implemented. Optional model-generated impersonation warnings are contextual suggestions, not sender authentication. ScamLens does not visit links or recover hidden destinations from screenshots.
 
 Next, evaluate OCR with representative screenshots, improve detection using reviewed legitimate and suspicious messages, and add scoped domain checks. Evaluate the complete workflow with target users. A working extraction/correction flow does not establish R6's participant target by itself.
 
