@@ -29,7 +29,7 @@ describe('analyzeWithCloud', () => {
     { warnings: 'none' },
   ])('rejects malformed response data without exposing it', async (data) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(data))));
-    await expect(analyzeWithCloud(message, new AbortController().signal)).rejects.toThrow('Limited local checks');
+    await expect(analyzeWithCloud(message, new AbortController().signal)).rejects.toThrow('ScamLens checked for common warning signs on this device');
   });
 
   it('does not send an overlong message or silently truncate it', async () => {
@@ -71,7 +71,7 @@ describe('analyzeWithCloud', () => {
 
   it('never exposes raw provider/server error bodies', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private-key-or-message', { status: 500 })));
-    await expect(analyzeWithCloud(message, new AbortController().signal)).rejects.toThrow('Cloud analysis was unavailable.');
+    await expect(analyzeWithCloud(message, new AbortController().signal)).rejects.toThrow('DeepSeek could not check your message.');
   });
 });
 

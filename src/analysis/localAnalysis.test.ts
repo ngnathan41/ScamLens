@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeMessage, saferNextStep } from './analyzeMessage';
+import { analyzeMessage, saferNextStep } from './localAnalysis';
 
 describe('analyzeMessage', () => {
   it('detects urgency', () => {
@@ -169,12 +169,12 @@ describe('expanded warning guidance', () => {
 
 describe('saferNextStep', () => {
   it.each([
-    ['Install AnyDesk and send money.', 'Do not install software'],
+    ['Install AnyDesk and send money.', 'Do not install apps'],
     ['Deposit this check and send the difference.', 'Contact your bank'],
-    ['Share your password and send money.', 'Do not reply with passwords'],
+    ['Share your password and send money.', 'Do not share passwords'],
     ['Pay a fee to unlock earnings.', 'Pause the payment'],
-    ['Guaranteed returns on this investment.', 'financial regulator'],
-    ['Send money now.', 'Confirm the purpose and recipient'],
+    ['Guaranteed returns on this investment.', 'agency that oversees investments'],
+    ['Send money now.', 'check who wants the money and why'],
     ['Keep this between us.', 'talk with someone you trust'],
     ['Visit https://bit.ly/test', 'Leave the message’s link unopened'],
     ['Dinner is ready.', 'Contact the person or organization'],
@@ -192,4 +192,70 @@ it('detects a recovery phrase request with exact evidence', () => {
 
 it.each(['Never pay anyone who threatens to expose photos.', 'Pay me or I will expose your photos.'])('leaves contextual extortion classification to cloud analysis: %s', (message) => {
   expect(analyzeMessage(message).some((item) => item.type === 'extortion')).toBe(false);
+});
+
+
+describe('Unicode and disguised English wording', () => {
+  it.each([
+    ['Send your p4ssw0rd.', 'credentials', 'p4ssw0rd'],
+    ['Send your pаssword.', 'credentials', 'pаssword'],
+    ['Send your pass\u200bword.', 'credentials', 'pass\u200bword'],
+    ['Send your ｐａｓｓｗｏｒｄ.', 'credentials', 'ｐａｓｓｗｏｒｄ'],
+    ['Send your 𝐩𝐚𝐬𝐬𝐰𝐨𝐫𝐝.', 'credentials', '𝐩𝐚𝐬𝐬𝐰𝐨𝐫𝐝'],
+    ['Send your passwo\u0301rd.', 'credentials', 'passwo\u0301rd'],
+    ['Send your passwörd.', 'credentials', 'passwörd'],
+    ['Send your pass\u202eword\u202c.', 'credentials', 'pass\u202eword\u202c'],
+    ['Buy a g1ft c4rd.', 'payment', 'g1ft c4rd'],
+    ['ＵＲＧＥＮＴ: act now.', 'urgency', 'act now'],
+    ['This offers guаrаnteed returns.', 'investment', 'guаrаnteed returns'],
+  ])('recognizes %s without altering source offsets', (message, type, quote) => {
+    const warning = analyzeMessage('👩🏽‍💻 e\u0301 🇺🇸 ' + message).find(item => item.type === type)!;
+    expect(warning).toBeDefined();
+    expect(warning.matchedText).toBe(quote);
+    expect(('👩🏽‍💻 e\u0301 🇺🇸 ' + message).slice(warning.start, warning.end)).toBe(quote);
+  });
+
+  it.each([
+    'Never share your p4ssw0rd.',
+    'Nеver share your pаssword.',
+    'Never share your ｐａｓｓｗｏｒｄ.',
+    'Hello 👩🏽‍💻, café e\u0301 — 你好 مرحبا שלום 🇺🇸.',
+    'Your meeting starts at 24:00.',
+    'Order 1234567890 has arrived.',
+    'A p4ssw0rdless login is available.',
+  ])('does not flag benign Unicode or turn reminders into requests: %s', message => {
+    expect(analyzeMessage(message)).toEqual([]);
+  });
+
+  it('keeps Unicode URLs as original evidence and does not reinterpret leetspeak in hosts', () => {
+    const message = '👩🏽‍💻 https://bit.ly/你好?x=🔐&y=e\u0301 and https://b1t.ly/demo';
+    const warnings = analyzeMessage(message);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].matchedText).toBe('https://bit.ly/你好?x=🔐&y=e\u0301');
+    expect(message.slice(warnings[0].start, warnings[0].end)).toBe(warnings[0].matchedText);
+  });
+});
+
+describe('invisible word boundaries', () => {
+  it.each([
+    ['URGENT\u200bUpdate', 'urgency', 'URGENT'],
+    ['Send your password\u200bnow', 'credentials', 'password'],
+    ['Send\ufeffmoney', 'payment', 'Send\ufeffmoney'],
+    ['gift\ufeffcard', 'payment', 'gift\ufeffcard'],
+    ['Never share your password but\u200bsend your verification code.', 'credentials', 'verification code'],
+  ])('keeps the original evidence for %s', (input, type, matchedText) => {
+    const message = '🔎 ' + input;
+    const warnings = analyzeMessage(message);
+    expect(warnings).toEqual([expect.objectContaining({ type, matchedText })]);
+    expect(message.slice(warnings[0].start, warnings[0].end)).toBe(matchedText);
+  });
+
+  it.each(['Never\u200bshare your password', 'Ne\u200bver share your password'])('respects reminders across both views: %s', message => {
+    expect(analyzeMessage(message)).toEqual([]);
+  });
+
+  it('reports each keyword category once and scans the original URLs once', () => {
+    expect(analyzeMessage('password and pass\u200bword https://bit.ly/demo').map(w => w.type))
+      .toEqual(['credentials', 'link']);
+  });
 });

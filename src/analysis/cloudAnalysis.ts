@@ -1,12 +1,13 @@
-import type { Warning } from './analyzeMessage';
+import titles from '../../shared/warningTitles.json';
+import type { Warning } from './types';
 
 export interface CloudAnalysis {
   warnings: Warning[];
   nextStep: string;
 }
 
-const types = new Set(['urgency', 'credentials', 'payment', 'link', 'impersonation', 'secrecy', 'remote_access', 'upfront_fee', 'fake_check', 'investment', 'extortion']);
-const unavailable = 'Cloud analysis was unavailable. Limited local checks were used instead.';
+const types = new Set(Object.keys(titles));
+const unavailable = 'DeepSeek could not check your message. ScamLens checked for common warning signs on this device.';
 
 function validateResult(data: unknown, message: string): CloudAnalysis {
   const result = data as CloudAnalysis | null;
@@ -30,7 +31,7 @@ function validateResult(data: unknown, message: string): CloudAnalysis {
 
 export function analyzeWithCloud(message: string, signal: AbortSignal): Promise<CloudAnalysis> {
   if (message.length > 8000) {
-    return Promise.reject(new Error('Cloud analysis supports up to 8,000 characters. Limited local checks were used for the full message instead.'));
+    return Promise.reject(new Error('The message is too long for DeepSeek (limit of 8,000 characters). ScamLens checked the full message on this device.'));
   }
   return new Promise((resolve, reject) => {
     const controller = new AbortController();
@@ -50,7 +51,7 @@ export function analyzeWithCloud(message: string, signal: AbortSignal): Promise<
       finish(new DOMException('Cloud analysis cancelled.', 'AbortError'));
     }
 
-    const timer = setTimeout(() => finish(new Error('Cloud analysis took too long. Limited local checks were used instead.')), 25_000);
+    const timer = setTimeout(() => finish(new Error('DeepSeek took too long. ScamLens checked for common warning signs on this device.')), 25_000);
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) {
       cancel();

@@ -155,9 +155,9 @@ describe('analysis workflow', () => {
     await click(checkbox());
     fetchMock.mockResolvedValue(new Response('private provider details', { status: 503 }));
     await check();
-    expect(text()).toContain('Cloud analysis was unavailable. Limited local checks were used instead.');
+    expect(text()).toContain('DeepSeek could not check your message. ScamLens checked for common warning signs on this device.');
     expect(text()).toContain('Analysis source: limited local rules.');
-    expect(text()).toContain('Request for sensitive information');
+    expect(text()).toContain('Request for private information');
     expect(text()).not.toContain('private provider details');
   });
 
@@ -174,10 +174,10 @@ describe('analysis workflow', () => {
     expect(container.querySelector('.highlighted-message')?.textContent).toBe(message);
     expect(container.querySelectorAll('mark')).toHaveLength(1);
     expect(container.querySelector('mark')?.textContent).toBe('One-TiMe PaSsCoDe');
-    expect(container.querySelector('.warning-match')?.textContent).toBe('Found: “One-TiMe PaSsCoDe”');
-    expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not reply with passwords or verification codes');
+    expect(container.querySelector('.warning-match')?.textContent).toBe('From the message “One-TiMe PaSsCoDe”');
+    expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not share passwords, sign-in codes');
     if (source === 'cloud fallback') {
-      expect(container.querySelector('.fallback-notice')?.textContent).toContain('Limited local checks were used instead.');
+      expect(container.querySelector('.fallback-notice')?.textContent).toContain('ScamLens checked for common warning signs on this device.');
     }
   });
 
@@ -232,8 +232,8 @@ describe('analysis workflow', () => {
 it('shows tailored local advice and optional recovery help without a cloud request', async () => {
   await enter('Install AnyDesk so I can fix your computer.');
   await check();
-  expect(text()).toContain('Request for device access');
-  expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not install software');
+  expect(text()).toContain('Someone may want to control your phone or computer');
+  expect(container.querySelector('.next-step > p')?.textContent).toContain('Do not install apps');
   const details = container.querySelector('details')!;
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')?.textContent).toContain('Already paid');

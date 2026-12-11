@@ -1,17 +1,10 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import HighlightedMessage from './components/HighlightedMessage';
-import WarningCard from './components/WarningCard';
-import { analyzeMessage, saferNextStep, type Warning } from './lib/analyzeMessage';
+import HighlightedMessage from './analysis/HighlightedMessage';
+import WarningCard from './analysis/WarningCard';
+import { analyzeMessage, saferNextStep } from './analysis/localAnalysis';
+import type { AnalysisResult } from './analysis/types';
 import { extractScreenshot, type OcrProgress } from './lib/ocr';
-import { analyzeWithCloud } from './lib/cloudAnalysis';
-
-interface AnalysisResult {
-  message: string;
-  warnings: Warning[];
-  source: 'local' | 'deepseek';
-  nextStep: string;
-  fallback?: string;
-}
+import { analyzeWithCloud } from './analysis/cloudAnalysis';
 
 const samples = [
   {
