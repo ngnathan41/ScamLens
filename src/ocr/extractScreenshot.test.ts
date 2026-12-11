@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractScreenshot } from './ocr';
+import { extractScreenshot } from './extractScreenshot';
 import type { OcrRequest, OcrResponse } from './ocrTypes';
 
 class FakeWorker {
@@ -40,11 +40,9 @@ async function runner() {
 
 describe('extractScreenshot', () => {
   it.each(['image/png', 'image/jpeg', 'image/webp'])('validates %s before starting recognition and preserves raw output', async (type) => {
-    const onValidated = vi.fn();
-    const pending = extractScreenshot(screenshot(type), { onValidated });
-    expect(onValidated).not.toHaveBeenCalled();
+    const pending = extractScreenshot(screenshot(type));
+    expect(FakeWorker.instances).toHaveLength(0);
     const worker = await runner();
-    expect(onValidated).toHaveBeenCalledTimes(1);
     expect(decode).toHaveBeenCalledTimes(1);
     worker.send({ type: 'success', text: '  URGENT: password\n' });
     await expect(pending).resolves.toBe('  URGENT: password\n');
@@ -57,11 +55,9 @@ describe('extractScreenshot', () => {
     ['image/gif', 16, 'PNG, JPEG, or WebP'],
     ['application/pdf', 16, 'PNG, JPEG, or WebP'],
     ['image/png', 0, 'empty'],
-    ['image/png', 10 * 1024 * 1024 + 1, '10 MiB'],
+    ['image/png', 10 * 1024 * 1024 + 1, 'too large'],
   ])('rejects unsupported or oversized input before accepting it (%s, %i bytes)', async (type, size, reason) => {
-    const onValidated = vi.fn();
-    await expect(extractScreenshot(screenshot(type, size), { onValidated })).rejects.toThrow(reason);
-    expect(onValidated).not.toHaveBeenCalled();
+    await expect(extractScreenshot(screenshot(type, size))).rejects.toThrow(reason);
     expect(decode).not.toHaveBeenCalled();
     expect(FakeWorker.instances).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -69,19 +65,16 @@ describe('extractScreenshot', () => {
 
   it('rejects a corrupt image before accepting it', async () => {
     decode.mockRejectedValue(new Error('decode failed'));
-    const onValidated = vi.fn();
-    await expect(extractScreenshot(screenshot(), { onValidated })).rejects.toThrow('could not be opened');
-    expect(onValidated).not.toHaveBeenCalled();
+    await expect(extractScreenshot(screenshot())).rejects.toThrow('could not be opened');
     expect(FakeWorker.instances).toHaveLength(0);
   });
 
   it('closes decoded images and rejects excess dimensions before accepting', async () => {
     const image = bitmap(4001, 4000);
     decode.mockResolvedValue(image);
-    const onValidated = vi.fn();
-    await expect(extractScreenshot(screenshot(), { onValidated })).rejects.toThrow('16 million pixels');
+    await expect(extractScreenshot(screenshot())).rejects.toThrow('Try cropping it');
+    expect(FakeWorker.instances).toHaveLength(0);
     expect(image.close).toHaveBeenCalledTimes(1);
-    expect(onValidated).not.toHaveBeenCalled();
   });
 
   it.each(['/project/', './'])('passes absolute app-origin asset URLs under base %s', async (base) => {
@@ -134,24 +127,13 @@ describe('extractScreenshot', () => {
     let resolveDecode!: (image: ImageBitmap) => void;
     decode.mockReturnValue(new Promise<ImageBitmap>((resolve) => { resolveDecode = resolve; }));
     const controller = new AbortController();
-    const onValidated = vi.fn();
-    const pending = extractScreenshot(screenshot(), { signal: controller.signal, onValidated });
+    const pending = extractScreenshot(screenshot(), { signal: controller.signal });
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     const image = bitmap();
     resolveDecode(image);
     await vi.advanceTimersByTimeAsync(0);
     expect(image.close).toHaveBeenCalledOnce();
-    expect(onValidated).not.toHaveBeenCalled();
-    expect(FakeWorker.instances).toHaveLength(0);
-  });
-
-  it('permits cancellation in onValidated before worker construction', async () => {
-    const controller = new AbortController();
-    await expect(extractScreenshot(screenshot(), {
-      signal: controller.signal,
-      onValidated: () => controller.abort(),
-    })).rejects.toMatchObject({ name: 'AbortError' });
     expect(FakeWorker.instances).toHaveLength(0);
   });
 
@@ -184,12 +166,10 @@ describe('extractScreenshot', () => {
 
   it('includes decoding in the total timeout', async () => {
     decode.mockReturnValue(new Promise(() => {}));
-    const onValidated = vi.fn();
-    const pending = extractScreenshot(screenshot(), { onValidated });
+    const pending = extractScreenshot(screenshot());
     const rejection = expect(pending).rejects.toThrow('took too long');
     await vi.advanceTimersByTimeAsync(90_000);
     await rejection;
-    expect(onValidated).not.toHaveBeenCalled();
     expect(FakeWorker.instances).toHaveLength(0);
   });
 
@@ -205,5 +185,56 @@ describe('extractScreenshot', () => {
     await pending;
     worker.send({ type: 'progress', progress: { stage: 'Late progress', percent: 100 } });
     expect(onProgress).toHaveBeenCalledTimes(3);
+  });
+});
+
+
+describe('cloud OCR extraction', () => {
+  it('validates before uploading and returns editable text without starting the local reader', async () => {
+    const file = screenshot();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ text: 'Review this text.' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const onProgress = vi.fn();
+    await expect(extractScreenshot(file, { engine: 'deepseek', onProgress })).resolves.toBe('Review this text.');
+    expect(fetchMock).toHaveBeenCalledWith('/api/ocr', expect.objectContaining({ method: 'POST', body: file, headers: { 'Content-Type': 'image/png' } }));
+    expect(onProgress).toHaveBeenCalledWith({ stage: 'DeepSeek is reading your screenshot' });
+    expect(FakeWorker.instances).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never uploads an invalid file', async () => {
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    await expect(extractScreenshot(screenshot('image/svg+xml'), { engine: 'deepseek' })).rejects.toThrow('PNG');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { text: 3 }, { text: ' ' }, { text: 'a'.repeat(65537) }])('rejects unusable output', async (body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)));
+    await expect(extractScreenshot(screenshot(), { engine: 'deepseek' })).rejects.toThrow();
+  });
+
+  it.each([503, 429, 502, 504])('offers turning off AI on HTTP %i without falling back automatically', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('private error', { status }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(extractScreenshot(screenshot(), { engine: 'deepseek' })).rejects.toThrow(/turn off Use AI to check this message/i);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(FakeWorker.instances).toHaveLength(0);
+  });
+
+  it.each(['cancel', 'timeout'])('aborts a cloud request on %s and ignores its late reply', async (action) => {
+    let resolveFetch!: (response: Response) => void;
+    const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => { resolveFetch = resolve; }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const pending = extractScreenshot(screenshot(), { engine: 'deepseek', signal: controller.signal });
+    const rejected = expect(pending).rejects.toThrow(action === 'cancel' ? 'cancelled' : 'took too long');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    if (action === 'cancel') controller.abort();
+    else await vi.advanceTimersByTimeAsync(90_000);
+    await rejected;
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    resolveFetch(Response.json({ text: 'late reply' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

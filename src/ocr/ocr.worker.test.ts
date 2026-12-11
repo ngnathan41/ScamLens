@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerOptions } from 'tesseract.js';
-import type { OcrRequest, OcrResponse } from '../lib/ocrTypes';
+import type { OcrRequest, OcrResponse } from './ocrTypes';
 
 const { createWorker } = vi.hoisted(() => ({ createWorker: vi.fn() }));
 vi.mock('tesseract.js', () => ({ createWorker }));
@@ -50,7 +50,7 @@ describe('OCR runner', () => {
     createWorker.mockRejectedValue(new Error('private message content'));
     await import('./ocr.worker');
     await scope.onmessage!({ data: request } as MessageEvent<OcrRequest>);
-    expect(scope.postMessage).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('Text recognition failed') });
+    expect(scope.postMessage).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('ScamLens could not read the picture') });
     expect(JSON.stringify(scope.postMessage.mock.calls)).not.toContain('private message content');
   });
 
@@ -60,7 +60,7 @@ describe('OCR runner', () => {
     void scope.onmessage!({ data: request } as MessageEvent<OcrRequest>);
     const options: WorkerOptions = createWorker.mock.calls[0][2];
     options.errorHandler(new Error('language model initialization failed'));
-    expect(scope.postMessage).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('Text recognition failed') });
+    expect(scope.postMessage).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('ScamLens could not read the picture') });
   });
 
   it('terminates an initialized worker after a recognition failure', async () => {

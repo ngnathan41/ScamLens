@@ -2,9 +2,11 @@ import type { OcrProgress, OcrRequest, OcrResponse } from './ocrTypes';
 
 export type { OcrProgress } from './ocrTypes';
 
+export type OcrEngine = 'local' | 'deepseek';
+
 interface ExtractOptions {
+  engine?: OcrEngine;
   signal?: AbortSignal;
-  onValidated?: () => void;
   onProgress?: (progress: OcrProgress) => void;
 }
 
@@ -16,7 +18,7 @@ const timeoutMs = 90_000;
 async function validateScreenshot(file: File) {
   if (!allowedTypes.has(file.type)) throw new Error('Choose a PNG, JPEG, or WebP screenshot.');
   if (file.size === 0) throw new Error('This file is empty. Choose another screenshot.');
-  if (file.size > maxBytes) throw new Error('This screenshot is too large. Choose an image no larger than 10 MiB.');
+  if (file.size > maxBytes) throw new Error('This screenshot is too large. Try a smaller picture or paste the message.');
 
   let image: ImageBitmap;
   try {
@@ -26,16 +28,17 @@ async function validateScreenshot(file: File) {
   }
   try {
     if (!image.width || !image.height || image.width * image.height > maxPixels) {
-      throw new Error('Choose a smaller screenshot with no more than 16 million pixels.');
+      throw new Error('This screenshot is too large. Try cropping it to show just the message, or paste the message.');
     }
   } finally {
     image.close();
   }
 }
 
-export function extractScreenshot(file: File, { signal, onValidated, onProgress }: ExtractOptions = {}): Promise<string> {
+export function extractScreenshot(file: File, { engine = 'local', signal, onProgress }: ExtractOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     let worker: Worker | undefined;
+    const controller = new AbortController();
     let done = false;
     let lastProgress = '';
 
@@ -45,6 +48,7 @@ export function extractScreenshot(file: File, { signal, onValidated, onProgress 
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       worker?.terminate();
+      controller.abort();
       if (error) reject(error);
       else resolve(text!);
     }
@@ -64,11 +68,32 @@ export function extractScreenshot(file: File, { signal, onValidated, onProgress 
       try {
         await validateScreenshot(file);
         if (done) return;
-        onValidated?.();
-        if (done) return;
+
+        if (engine === 'deepseek') {
+          onProgress?.({ stage: 'DeepSeek is reading your screenshot' });
+          if (done) return;
+          const response = await fetch('/api/ocr', {
+            method: 'POST', headers: { 'Content-Type': file.type }, body: file,
+            signal: controller.signal, cache: 'no-store',
+          });
+          if (done) return;
+          if (!response.ok) {
+            throw new Error(response.status === 503
+              ? 'DeepSeek is unavailable. Turn off Use AI to check this message and pick the picture again.'
+              : 'DeepSeek could not read the picture. Try again, or turn off Use AI to check this message and pick the picture again.');
+          }
+          const result: unknown = await response.json();
+          if (done) return;
+          if (!result || typeof result !== 'object' || !('text' in result) || typeof result.text !== 'string' || result.text.length > 64 * 1024) {
+            throw new Error('DeepSeek could not read the picture. Turn off Use AI to check this message and pick the picture again.');
+          }
+          if (!result.text.trim()) throw new Error('No readable text was found. Try a clearer screenshot or paste the message text.');
+          finish(undefined, result.text);
+          return;
+        }
 
         // Owning this runner lets cancellation stop Tesseract even while its worker is initializing.
-        worker = new Worker(new URL('../workers/ocr.worker.ts', import.meta.url), { type: 'module' });
+        worker = new Worker(new URL('./ocr.worker.ts', import.meta.url), { type: 'module' });
         worker.onmessage = ({ data }: MessageEvent<OcrResponse>) => {
           if (done) return;
           if (data.type === 'progress') {
@@ -87,7 +112,7 @@ export function extractScreenshot(file: File, { signal, onValidated, onProgress 
         };
         worker.onerror = (event) => {
           event.preventDefault();
-          finish(new Error('Text recognition could not start. Reload the app and try again, or paste the message text.'));
+          finish(new Error('ScamLens could not start reading the picture. Refresh the page and try again, or paste the message.'));
         };
         worker.onmessageerror = () => finish(new Error('The screenshot could not be read. Try again or paste the message text.'));
 
