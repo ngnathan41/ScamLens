@@ -47,7 +47,7 @@ input[type="checkbox"], input[type="radio"], progress { accent-color: var(--bran
 }
 
 .page-shell {
-  width: min(61rem, 100% - clamp(1.5rem, 6vw, 5rem));
+  width: min(72rem, 100% - clamp(1.5rem, 5vw, 4rem));
   margin-inline: auto;
   padding-block-end: 4rem;
   overflow-wrap: anywhere;
@@ -125,7 +125,9 @@ h1 {
 textarea {
   display: block;
   width: 100%;
-  min-block-size: 7.25rem;
+  field-sizing: content;
+  min-block-size: calc(6lh + 1.7rem + 2px);
+  max-block-size: calc(24lh + 1.7rem + 2px);
   padding: 0.85rem 1rem;
   resize: vertical;
   border: 1px solid #748189;
@@ -135,6 +137,7 @@ textarea {
   line-height: 1.55;
 }
 
+.screenshot-preview ~ textarea { min-block-size: calc(10lh + 1.7rem + 2px); }
 textarea[aria-invalid="true"] { border-color: #982f23; }
 textarea:disabled { background: #f6f5f0; }
 .button-row { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-block-start: 1.15rem; }
@@ -156,8 +159,19 @@ button, .file-button {
 .primary { background: var(--brand); color: var(--paper); }
 .primary:hover:not(:disabled) { background: #274358; }
 .secondary, .file-button { border-color: #748189; color: var(--brand); background: var(--paper); }
-.secondary:hover:not(:disabled), #screenshot:not(:disabled) + .file-button:hover, .text-button:hover { background: var(--tint); }
-.text-button { color: var(--muted); }
+.secondary:hover:not(:disabled), #screenshot:not(:disabled) + .file-button:hover { background: var(--tint); }
+.text-button {
+  min-block-size: 3.25rem;
+  padding: 0.7rem 1rem;
+  border: 2px solid var(--brand);
+  background: var(--tint);
+  color: var(--ink);
+}
+
+.text-button:hover, .text-button:focus-visible {
+  background: var(--brand);
+  color: var(--paper);
+}
 button:disabled, #screenshot:disabled + .file-button { color: var(--muted); background: #e7edec; cursor: not-allowed; }
 
 .screenshot-input { margin-block-start: 0.65rem; }
@@ -276,7 +290,7 @@ button:disabled, #screenshot:disabled + .file-button { color: var(--muted); back
 }
 
 @media (max-width: 32rem) {
-  .button-row button, .file-button { width: 100%; }
+  .button-row button, .file-button, .screenshot-preview button { width: 100%; }
 }
 
 @media (forced-colors: active) {

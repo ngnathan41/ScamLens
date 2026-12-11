@@ -264,7 +264,8 @@ function App() {
               onChange={(event) => changeMessage(event.target.value)}
               aria-describedby={`${screenshot ? 'screenshot-help privacy-note' : 'privacy-note'}${messageError ? ' message-error' : ''}`}
               disabled={pending}
-              rows={4}
+              // Fallback for browsers without CSS field-sizing, including blank OCR lines.
+              rows={Math.min(24, Math.max(screenshot ? 10 : 6, message.split(/\r\n?|\n/, 24).length))}
             />
             <p id="message-error" className="input-error" role="alert">{messageError}</p>
             <div className="cloud-option">

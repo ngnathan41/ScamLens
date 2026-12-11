@@ -144,6 +144,7 @@ describe('analysis workflow', () => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(messageInput().value).toBe('Send your passw0rd.');
+    expect(messageInput().rows).toBe(10);
     expect(document.activeElement).toBe(messageInput());
     expect(messageInput().getAttribute('aria-describedby')).toBe('screenshot-help privacy-note');
     expect(fetchMock).not.toHaveBeenCalled();
@@ -387,4 +388,20 @@ it.each(['Clear message and results', 'Example with no warnings'])('returns to l
   await check();
   expect(fetchMock).not.toHaveBeenCalled();
   expect(text()).toContain('on this device');
+});
+
+it('sizes screenshot review for blank lines and shrinks after clearing', async () => {
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:fixture') });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+  vi.mocked(extractScreenshot).mockResolvedValue('First' + '\r\n'.repeat(14) + 'Last');
+  const input = container.querySelector<HTMLInputElement>('#screenshot')!;
+  Object.defineProperty(input, 'files', { configurable: true, value: [new File(['image'], 'example.png', { type: 'image/png' })] });
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(messageInput().rows).toBe(15);
+  await enter('Line\n'.repeat(40));
+  expect(messageInput().rows).toBe(24);
+  await enter('One line');
+  expect(messageInput().rows).toBe(10);
+  await click(button('Clear screenshot and message'));
+  expect(messageInput().rows).toBe(6);
 });
