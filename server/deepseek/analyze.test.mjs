@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { analyzeWithDeepSeek, normalizeAnalysis } from './deepseek.mjs';
+import { analyzeWithDeepSeek, normalizeAnalysis } from './analyze.mjs';
 
 const sample = (quote = 'password', occurrence = 0) => ({
   warnings: [{ category: 'credentials', quote, occurrence, explanation: 'The message asks for sensitive information.' }],
@@ -12,7 +12,7 @@ describe('DeepSeek result boundary', () => {
   it('derives exact UTF-16 offsets for a repeated quote after emoji', () => {
     const message = '🔎 password then password';
     const result = normalizeAnalysis(sample('password', 1), message);
-    expect(result.warnings[0]).toMatchObject({ start: message.lastIndexOf('password'), end: message.length, matchedText: 'password', title: 'Sensitive information or account control' });
+    expect(result.warnings[0]).toMatchObject({ start: message.lastIndexOf('password'), end: message.length, matchedText: 'password', title: 'Request for private details or account access' });
     expect(result.nextStep).toContain('Do not share passwords');
   });
   it('allows zero warnings but returns reviewed advice', () => {
@@ -70,10 +70,9 @@ describe('DeepSeek result boundary', () => {
 
 describe('expanded cloud guidance', () => {
   it.each([
-    ['remote_access', 'refuse_device_access', 'Do not install software'],
+    ['remote_access', 'refuse_device_access', 'Do not install apps'],
     ['upfront_fee', 'verify_offer', 'Pause the payment'],
-    ['fake_check', 'check_with_bank', 'Contact your bank'],
-    ['investment', 'research_investment', 'financial regulator'],
+    ['investment', 'research_investment', 'agency that oversees investments'],
     ['secrecy', 'ask_trusted_person', 'someone you trust'],
   ])('normalizes %s with approved advice', (category, nextAction, advice) => {
     const result = normalizeAnalysis({ warnings: [{ category, quote: 'evidence', occurrence: 0, explanation: 'A specific reason for caution.' }], nextAction }, 'evidence');
@@ -88,17 +87,39 @@ describe('expanded cloud guidance', () => {
     expect(body.instructions).toContain('Combine repeated evidence');
     expect(body.instructions).toContain('specific harm');
     expect(body.instructions).toContain('Do not assume the recipient has already paid');
-    expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toEqual(expect.arrayContaining(['remote_access', 'upfront_fee', 'fake_check', 'investment']));
+    expect(body.text.format.schema.properties.warnings.items.properties.category.enum).toEqual(expect.arrayContaining(['remote_access', 'upfront_fee', 'fake_check', 'investment', 'other']));
   });
 });
 
 it.each([
-  ['extortion_support', 'Do not pay'], ['review_account_permissions', 'active sessions'],
-  ['review_wallet_permissions', 'may not revoke'], ['confirm_payee_change', 'same email thread'],
-  ['confirm_payment_receipt', 'official refund'], ['decline_forwarding', 'parcels'],
-  ['verify_purchase', 'purchase authorization'], ['decline_collection', 'courier'],
-])('maps %s to reviewed action text', (nextAction, text) => {
-  expect(normalizeAnalysis({ warnings: [], nextAction }, 'Hello').nextStep).toContain(text);
+  ['extortion_support', 'extortion', 'Pay or I will expose you', 'Do not pay'],
+  ['review_account_permissions', 'credentials', 'Approve this login', 'where you’re signed in'],
+  ['review_wallet_permissions', 'credentials', 'Authorize wallet spending', 'can leave that permission in place'],
+  ['confirm_payee_change', 'payment', 'Send rent to my new account', 'could reach the same sender'],
+  ['confirm_payment_receipt', 'payment', 'Refund my overpayment', 'official refund'],
+  ['decline_forwarding', 'payment', 'Forward the money', 'packages'],
+  ['verify_purchase', 'payment', 'Pay this invoice', 'who placed and approved the order'],
+  ['decline_collection', 'payment', 'Hand the cash to my courier', 'anyone the caller sends'],
+  ['check_with_bank', 'fake_check', 'Deposit the check and send the difference', 'Contact your bank'],
+  ['check_with_bank', 'fake_check', 'Deposit my cheque and return the balance', 'Contact your bank'],
+])('maps %s to reviewed action text', (nextAction, category, quote, text) => {
+  const warning = { category, quote, occurrence: 0, explanation: 'This is an unexpected request.' };
+  expect(normalizeAnalysis({ warnings: [warning], nextAction }, quote).nextStep).toContain(text);
+});
+
+it.each(['check_with_bank', 'extortion_support', 'protect_credentials', 'verify_payment'])('uses generic advice without findings for %s', nextAction => {
+  expect(normalizeAnalysis({ warnings: [], nextAction }, 'Lunch tomorrow?').nextStep).toContain('already trust');
+});
+
+it.each([
+  ['check_with_bank', 'payment', 'Check your balance'],
+  ['check_with_bank', 'fake_check', 'Send the difference'],
+  ['extortion_support', 'credentials', 'Send a password'],
+])('uses generic advice without supporting evidence for %s', (nextAction, category, quote) => {
+  const warning = { category, quote, occurrence: 0, explanation: 'A reason for caution.' };
+  const result = normalizeAnalysis({ warnings: [warning], nextAction }, quote);
+  expect(result.nextStep).toContain('already trust');
+  expect(result.warnings).toHaveLength(1);
 });
 
 it('constrains check, threat and permission interpretation in the provider contract', async () => {
@@ -143,4 +164,29 @@ it.each([
   ['Send code', 'Send\ncode and Send\tcode'],
 ])('rejects non-whitespace edits or ambiguous evidence', (quote, message) => {
   expect(() => normalizeAnalysis(sample(quote), message)).toThrow('Invalid evidence');
+});
+
+
+describe('Unicode evidence contract', () => {
+  it.each(['p4ssw0rd', 'pаssword', 'pass\u200bword', 'ｐａｓｓｗｏｒｄ', '𝐩𝐚𝐬𝐬𝐰𝐨𝐫𝐝', 'passwo\u0301rd', 'pass\u202eword\u202c', '👩🏽‍💻', 'שלום', '你好'])('keeps exact evidence %s after multi-code-unit characters', quote => {
+    const message = `👨‍👩‍👧‍👦 🇺🇸 e\u0301 Send ${quote}, then ${quote}.`;
+    const warning = normalizeAnalysis(sample(quote, 1), message).warnings[0];
+    expect(warning.start).toBe(message.lastIndexOf(quote));
+    expect(message.slice(warning.start, warning.end)).toBe(quote);
+  });
+
+  it.each([['p4ssw0rd', 'password'], ['pаssword', 'password'], ['pass\u200bword', 'password'], ['cafe\u0301', 'café']])('rejects altered evidence %s -> %s', (raw, changed) => {
+    expect(() => normalizeAnalysis(sample(changed), `Send ${raw}.`)).toThrow('Invalid evidence');
+  });
+
+  it('asks for contextual obfuscation detection without treating scripts as evidence', async () => {
+    const providerFetch = vi.fn(async () => Response.json(envelope(sample())));
+    await call(providerFetch);
+    const { instructions } = JSON.parse(providerFetch.mock.calls[0][1].body);
+    expect(instructions).toContain('digit substitutions');
+    expect(instructions).toContain('lookalike Unicode');
+    expect(instructions).toContain('invisible separators');
+    expect(instructions).toContain('Do not normalize, transliterate, translate, or correct evidence quotes');
+    expect(instructions).toContain('Non-English scripts, accents, emojis, or mixed scripts alone are not warning evidence');
+  });
 });

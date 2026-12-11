@@ -1,0 +1,14 @@
+{
+  "extortion": "Threats used to demand action",
+  "urgency": "Pressure to act quickly",
+  "credentials": "Request for private details or account access",
+  "payment": "Unusual request involving money",
+  "link": "Unexpected link, file, or QR code",
+  "impersonation": "The sender may be pretending to be someone else",
+  "secrecy": "Pressure to keep a request secret",
+  "remote_access": "Request to control your phone or computer",
+  "upfront_fee": "Asked to pay first",
+  "fake_check": "Deposit a check and forward money",
+  "investment": "Investment or earnings promises",
+  "other": "Other warning sign"
+}

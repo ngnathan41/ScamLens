@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeWithDeepSeek } from './deepseek.mjs';
+import { analyzeWithDeepSeek } from './deepseek/analyze.mjs';
 
 const contentTypes = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',

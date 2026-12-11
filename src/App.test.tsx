@@ -244,7 +244,7 @@ it('shows tailored local advice and optional recovery help without a cloud reque
 
 it('renders normalized server extortion evidence through the cloud client without fallback', async () => {
   // @ts-expect-error The native Node server module is JavaScript without TS declarations.
-  const { normalizeAnalysis } = await import('../server/deepseek.mjs');
+  const { normalizeAnalysis } = await import('../server/deepseek/analyze.mjs');
   const message = 'Pay me or I will expose your photos.';
   const normalized = normalizeAnalysis({ warnings: [{ category: 'extortion', quote: message, occurrence: 0, explanation: 'The sender uses a threat of exposure to demand payment.' }], nextAction: 'extortion_support' }, message);
   fetchMock.mockResolvedValue(new Response(JSON.stringify(normalized)));
