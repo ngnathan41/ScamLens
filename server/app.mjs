@@ -1,23 +1,11 @@
 import { createServer } from 'node:http';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeWithDeepSeek } from './deepseek/analyze.mjs';
+import { extractWithDeepSeek } from './deepseek/ocr.mjs';
+import { reply } from './reply.mjs';
+import { serveStatic } from './staticFiles.mjs';
 
-const contentTypes = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
-  '.wasm': 'application/wasm', '.gz': 'application/gzip', '.txt': 'text/plain; charset=utf-8',
-};
-
-function reply(res, status, body) {
-  if (res.destroyed) return;
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(body));
-}
-
-function readMessage(req) {
+function readBody(req, maxBytes) {
   return new Promise((resolveBody, reject) => {
     let bytes = 0;
     const chunks = [];
@@ -27,53 +15,71 @@ function readMessage(req) {
     const fail = (status) => { clean(); req.resume(); reject(Object.assign(new Error(), { status })); };
     const data = (chunk) => {
       bytes += chunk.length;
-      if (bytes > 40 * 1024) fail(413);
+      if (bytes > maxBytes) fail(413);
       else chunks.push(chunk);
     };
     const aborted = () => fail(400);
     const end = () => {
       clean();
-      try {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1
-            || typeof body.message !== 'string' || !body.message.trim()) return reject(Object.assign(new Error(), { status: 400 }));
-        if (body.message.length > 8000) return reject(Object.assign(new Error(), { status: 413 }));
-        resolveBody(body.message);
-      } catch { reject(Object.assign(new Error(), { status: 400 })); }
+      resolveBody(Buffer.concat(chunks));
     };
     req.on('data', data); req.on('end', end); req.on('aborted', aborted); req.on('error', aborted);
   });
 }
 
-async function serveStatic(req, res, pathname, distDir) {
-  let decoded;
-  try { decoded = decodeURIComponent(pathname); } catch { return reply(res, 400, { error: 'Invalid path.' }); }
-  if (decoded.split(/[\\/]/).some((part) => part.startsWith('.'))) return reply(res, 403, { error: 'Path unavailable.' });
-  const root = await realpath(distDir);
-  let target = resolve(root, `.${decoded}`);
-  const inside = (path) => !relative(root, path).startsWith(`..${sep}`) && relative(root, path) !== '..';
-  if (!inside(target)) return reply(res, 403, { error: 'Path unavailable.' });
-  try {
-    if (!(await stat(target)).isFile()) throw new Error();
-  } catch {
-    if (extname(decoded)) return reply(res, 404, { error: 'File unavailable.' });
-    target = resolve(root, 'index.html');
-  }
-  target = await realpath(target);
-  if (!inside(target)) return reply(res, 403, { error: 'Path unavailable.' });
-  const data = await readFile(target);
-  res.writeHead(200, { 'Content-Type': contentTypes[extname(target)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': extname(target) === '.html' ? 'no-store' : 'public, max-age=3600' });
-  res.end(req.method === 'HEAD' ? undefined : data);
+async function readMessage(req) {
+  const bytes = await readBody(req, 40 * 1024);
+  let body;
+  try { body = JSON.parse(bytes.toString('utf8')); }
+  catch { throw Object.assign(new Error(), { status: 400 }); }
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1
+      || typeof body.message !== 'string' || !body.message.trim()) throw Object.assign(new Error(), { status: 400 });
+  if (body.message.length > 8000) throw Object.assign(new Error(), { status: 413 });
+  return body.message;
+}
+
+async function readImage(req, type) {
+  const image = await readBody(req, 10 * 1024 * 1024);
+  const valid = type === 'image/png' ? image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    : type === 'image/jpeg' ? image[0] === 255 && image[1] === 216 && image[2] === 255
+    : image.subarray(0, 4).equals(Buffer.from('RIFF')) && image.subarray(8, 12).equals(Buffer.from('WEBP'));
+  if (!valid) throw Object.assign(new Error(), { status: 400 });
+  return image;
 }
 
 export function createAppServer({
-  apiKey = '', providerFetch = fetch, providerTimeoutMs = 20_000, now = Date.now,
+  apiKey = '', providerFetch = fetch, providerTimeoutMs = 20_000, ocrTimeoutMs = 80_000, now = Date.now,
   distDir = fileURLToPath(new URL('../dist', import.meta.url)), devMiddleware,
 } = {}) {
+  const endpoints = new Map([
+    ['/api/analyze', {
+      types: ['application/json'],
+      read: readMessage,
+      run: (message, type, options) => analyzeWithDeepSeek(message, options),
+      timeout: providerTimeoutMs,
+      formatError: 'Send a JSON message.',
+      sizeError: 'Cloud checks support up to 8,000 characters and a 40 KiB request.',
+      unavailable: 'Cloud analysis is not configured. Local checks are available.',
+      failure: 'Cloud analysis could not finish. Local checks are available.',
+      timeoutError: 'Cloud analysis timed out. Local checks are available.',
+    }],
+    ['/api/ocr', {
+      types: ['image/png', 'image/jpeg', 'image/webp'],
+      read: readImage,
+      run: extractWithDeepSeek,
+      timeout: ocrTimeoutMs,
+      formatError: 'Send a PNG, JPEG, or WebP screenshot.',
+      sizeError: 'Screenshots must be no larger than 10 MiB.',
+      unavailable: 'DeepSeek OCR is not configured. Choose local OCR.',
+      failure: 'DeepSeek OCR could not finish. Try local OCR.',
+      timeoutError: 'DeepSeek OCR timed out. Try local OCR.',
+    }],
+  ]);
   let active = false;
   let windowStart = now();
   let requests = 0;
   const server = createServer(async (req, res) => {
+    let endpoint;
     try {
       const host = `127.0.0.1:${server.address().port}`;
       if (req.headers.host !== host || (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
@@ -83,11 +89,13 @@ export function createAppServer({
       let url;
       try { url = new URL(req.url, `http://${host}`); } catch { return reply(res, 400, { error: 'Invalid request.' }); }
       if (url.pathname.startsWith('/api/')) {
-        if (url.pathname !== '/api/analyze' || url.search) return reply(res, 404, { error: 'Endpoint unavailable.' });
-        if (req.method !== 'POST') return reply(res, 405, { error: 'Use POST for analysis.' });
-        if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply(res, 415, { error: 'Send a JSON message.' });
-        const message = await readMessage(req);
-        if (!apiKey.trim()) return reply(res, 503, { error: 'Cloud analysis is not configured. Local checks are available.' });
+        endpoint = endpoints.get(url.pathname);
+        if (!endpoint || url.search) return reply(res, 404, { error: 'Endpoint unavailable.' });
+        if (req.method !== 'POST') return reply(res, 405, { error: 'Use POST.' });
+        const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
+        if (!endpoint.types.includes(type)) return reply(res, 415, { error: endpoint.formatError });
+        const input = await endpoint.read(req, type);
+        if (!apiKey.trim()) return reply(res, 503, { error: endpoint.unavailable });
         if (active) return reply(res, 429, { error: 'Another cloud check is running. Try again shortly.' });
         const time = now();
         if (time - windowStart >= 60_000) { windowStart = time; requests = 0; }
@@ -99,17 +107,18 @@ export function createAppServer({
         const disconnect = () => { if (!res.writableEnded) controller.abort(); };
         req.once('aborted', disconnect);
         res.once('close', disconnect);
-        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, providerTimeoutMs);
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, endpoint.timeout);
         const aborted = new Promise((_, reject) => {
           controller.signal.addEventListener('abort', () => reject(new Error('Analysis stopped.')), { once: true });
         });
         try {
           const result = await Promise.race([
-            analyzeWithDeepSeek(message, { apiKey, providerFetch, signal: controller.signal }), aborted,
+            endpoint.run(input, type, { apiKey, providerFetch, signal: controller.signal }),
+            aborted,
           ]);
           reply(res, 200, result);
         } catch {
-          reply(res, timedOut ? 504 : 502, { error: timedOut ? 'Cloud analysis timed out. Local checks are available.' : 'Cloud analysis could not finish. Local checks are available.' });
+          reply(res, timedOut ? 504 : 502, { error: timedOut ? endpoint.timeoutError : endpoint.failure });
         } finally {
           clearTimeout(timer);
           req.off('aborted', disconnect); res.off('close', disconnect);
@@ -122,7 +131,7 @@ export function createAppServer({
       if (devMiddleware) return devMiddleware(req, res);
       await serveStatic(req, res, url.pathname, distDir);
     } catch (error) {
-      reply(res, error?.status ?? 500, { error: error?.status === 413 ? 'Cloud checks support up to 8,000 characters and a 40 KiB request.' : 'The request could not be completed. Local checks are available.' });
+      reply(res, error?.status ?? 500, { error: error?.status === 413 ? endpoint.sizeError : 'The request could not be completed. Local checks are available.' });
     }
   });
   server.prependListener('upgrade', (req, socket) => {

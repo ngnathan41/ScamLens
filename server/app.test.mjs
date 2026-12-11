@@ -165,3 +165,98 @@ describe('local analysis HTTP boundary', () => {
     expect((await fetch(`${base}/missing.js`)).status).toBe(404);
   });
 });
+
+
+describe('cloud OCR HTTP boundary', () => {
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ocrResponse = () => Response.json({ object: 'ocr.result', purpose: 'text_recognition', page_count: 1, pages: [{ index: 0, text: 'OCR draft', finish_reason: 'stop' }] });
+  const upload = (base, body = image, headers = {}) => fetch(`${base}/api/ocr`, { method: 'POST', headers: { 'Content-Type': 'image/png', ...headers }, body });
+
+  it('recognizes images and keeps key and provider details out of the response', async () => {
+    const { base } = await start({ providerFetch: async () => ocrResponse() });
+    const response = await upload(base);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ text: 'OCR draft' });
+  });
+
+  it('requires exact WebP signature bytes before making a provider call', async () => {
+    const providerFetch = vi.fn(async () => ocrResponse());
+    const { base } = await start({ providerFetch });
+    const header = Buffer.from('RIFF0000WEBP');
+    const headers = { 'Content-Type': 'image/webp' };
+    for (const offset of [0, 8]) {
+      const malformed = Buffer.from(header);
+      malformed[offset] |= 0x80;
+      expect((await upload(base, malformed, headers)).status).toBe(400);
+    }
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect((await upload(base, header, headers)).status).toBe(200);
+    expect(providerFetch).toHaveBeenCalledOnce();
+  });
+
+  it('rejects cross-origin, invalid, oversized, and unconfigured uploads without provider traffic', async () => {
+    const providerFetch = vi.fn();
+    const { base } = await start({ apiKey: '', providerFetch });
+    expect((await fetch(`${base}/api/ocr`)).status).toBe(405);
+    expect((await upload(base, image, { Origin: 'https://attacker.example' })).status).toBe(403);
+    expect((await upload(base, image, { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+    expect((await upload(base, image, { 'Content-Type': 'application/pdf' })).status).toBe(415);
+    expect((await upload(base, Buffer.from('<svg/>'))).status).toBe(400);
+    expect((await upload(base, Buffer.alloc(0))).status).toBe(400);
+    expect((await upload(base, Buffer.alloc(10 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await upload(base)).status).toBe(503);
+    expect(providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('shares concurrency and rate limits with analysis', async () => {
+    let release;
+    let entered;
+    const ready = new Promise((resolve) => { entered = resolve; });
+    let first = true;
+    const { base, post } = await start({ providerFetch: async () => {
+      if (first) { first = false; entered(); await new Promise((resolve) => { release = resolve; }); }
+      return ocrResponse();
+    } });
+    const pending = upload(base); await ready;
+    expect((await post()).status).toBe(429);
+    release(); expect((await pending).status).toBe(200);
+    for (let index = 0; index < 9; index++) expect((await upload(base)).status).toBe(200);
+    expect((await post()).status).toBe(429);
+  });
+
+  it.each(['fetch', 'body'])('times out a hung provider %s and releases the slot', async (stage) => {
+    let signal;
+    let first = true;
+    const { base } = await start({ ocrTimeoutMs: 20, providerFetch: async (_, options) => {
+      signal = options.signal;
+      if (first) { first = false; return stage === 'fetch' ? new Promise(() => {}) : new Response(new ReadableStream({ start() {} })); }
+      return ocrResponse();
+    } });
+    expect((await upload(base)).status).toBe(504);
+    expect(signal.aborted).toBe(true);
+    expect((await upload(base)).status).toBe(200);
+  });
+
+  it('aborts upstream after a client disconnect', async () => {
+    let signal;
+    let entered;
+    const ready = new Promise((resolve) => { entered = resolve; });
+    const { base } = await start({ providerFetch: async (_, options) => {
+      signal = options.signal; entered(); return new Promise(() => {});
+    } });
+    const req = request(`${base}/api/ocr`, { method: 'POST', headers: { 'Content-Type': 'image/png' } });
+    req.on('error', () => {}); req.end(image);
+    await ready; req.destroy();
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  });
+
+  it('returns a safe error without retrying or leaking provider output', async () => {
+    const providerFetch = vi.fn(async () => { throw new Error('fake-unit-key private image data'); });
+    const { base } = await start({ providerFetch });
+    const response = await upload(base);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'DeepSeek OCR could not finish. Try local OCR.' });
+    expect(providerFetch).toHaveBeenCalledOnce();
+  });
+});
